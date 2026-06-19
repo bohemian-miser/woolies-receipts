@@ -85,25 +85,41 @@ def scrape_worker(client_id, access_token):
     activity_query = "{\"variables\": {\"featureFlags\": { \"activityBreakdown\": true, \"activityBreakdownOnboarding\": true }, \"page\": \"FIRST_PAGE\", \"enableOnlineReceipt\": true     }, \"query\": \"query($page:String!$enableOnlineReceipt:Boolean$featureFlags:RewardsActivityFeedFeatureFlags!){rtlRewardsActivityFeed(pageToken:$page,featureFlags:$featureFlags){list{groups{...on RewardsActivityBanner{__typename id iconUrl title message messageCta action{url type}onDismissCoachMark{text anchor}analytics{label}}...on RewardsActivityFeedGroup{__typename id title items{id displayDate description message displayValue displayValueHandling icon iconUrl transaction{origin amountAsDollars}highlights{iconUrl description value style}receipt(enableOnlineReceipt:$enableOnlineReceipt){receiptId receiptSource}transactionType actionURL showChevron}}}nextPageToken}}}\"}"
     receipt_query = "{\"variables\": {\"id\":\"RECEIPT_ID\"},\"query\":\"query($id:String!){activityDetails(id:$id){__typename defaultTabSelection tabs{__typename navigationTitle navigationTitleAltText label page{...on ActivityBreakdown{__typename cards{...on ActivityBreakdownCardTotalPoints{__typename pointsTitle pointsSubtitle pointsIconUrl locationTitle locationIconUrl altText}...on ActivityBreakdownCardPoints{__typename pointsHeader{bonusPoints{value description note}basePoints{value description note}altText}pointsLineItems{title description iconUrl campaignCode altText altHint}accordionOffset}...on ActivityBreakdownCardBenefitsEnjoyed{__typename benefitsTitle benefitsLineItems{title subtitle iconUrl altText}accordionOffset}...on ActivityBreakdownCardHelp{__typename helpTitle helpNote helpCta{__typename label url}}}}...on ReceiptDetails{__typename download{url filename}details{...on ReceiptDetailsHeader{__typename iconUrl title content storeNo division}...on ReceiptDetailsTotal{__typename total}...on ReceiptDetailsSavings{__typename savings}...on ReceiptDetailsFooter{__typename barcode{value type}transactionDetails abnAndStore}...on ReceiptDetailsItems{__typename header{...receiptLineItem}items{...receiptLineItem}}...on ReceiptDetailsSummary{__typename discounts{...receiptLineItem}summaryItems{...receiptLineItem}gst{...receiptLineItem}receiptTotal{...receiptLineItem}}...on ReceiptDetailsPayments{__typename payments{details{text}description iconUrl altText amount}}...on ReceiptDetailsInfo{__typename header{...receiptLineItem}info{...receiptLineItem}}...on ReceiptDetailsCoupon{__typename headerImageUrl sections{sectionTitle details}footer barcode{value type}}}}...on OnlineReceiptDetails{__typename download{url filename}cards{...on OnlineReceiptHeaderCard{__typename iconUrl heading subheading}...on OnlineReceiptTotalCard{__typename total}...on OnlineReceiptOrderCard{__typename title{__typename description value}orderItems{__typename description value indentLevel strikethrough}}...on OnlineReceiptDepartmentCard{__typename proofOfAge{__typename description value}description{__typename description value}departmentBlocks{__typename department{__typename description value}departmentItems{__typename description value indentLevel strikethrough}}}...on OnlineReceiptSubstitutionsCard{__typename title{__typename description value}totalCount description{__typename description value}substitutionItems{__typename description value indentLevel strikethrough}footer}...on OnlineReceiptOutOfStockCard{__typename title{__typename description value}totalCount description{__typename description value}outOfStockItems{__typename description value indentLevel strikethrough}footer}...on OnlineReceiptSummaryCard{__typename subtotal{__typename subtotalItems{__typename description value indentLevel strikethrough}}invoiceTotal{__typename invoiceTotalDescription invoiceTotalValue gstDescription gstValue invoiceTotalItems{__typename description value indentLevel strikethrough}}}...on OnlineReceiptNoteCard{__typename notes}}}...on ActivityDetailsTabError{__typename title message enableRetry}}}}}fragment receiptLineItem on ReceiptDetailsLineItem{prefixChar description amount}\"}"
 
+    # Open debug log file
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    debug_log_path = DATA_DIR / "scrape_debug.log"
+    
     try:
-        scrape_status["progress"] = "Fetching activity feed..."
-        nextPageToken = "FIRST_PAGE"
-        feed = []
-        
-        while nextPageToken is not None:
-            scrape_status["progress"] = f"Fetching activity page: {nextPageToken[:12]}..."
-            payload = activity_query.replace("FIRST_PAGE", nextPageToken)
+        with open(debug_log_path, "w") as dbg:
+            dbg.write(f"Scrape started at {datetime.datetime.now()}\n")
+            dbg.flush()
             
-            response_json = make_graphql_request(graphql_url, payload, client_id, access_token)
+            scrape_status["progress"] = "Fetching activity feed..."
+            nextPageToken = "FIRST_PAGE"
+            feed = []
             
-            if 'data' in response_json and 'rtlRewardsActivityFeed' in response_json['data']:
-                feed_data = response_json['data']['rtlRewardsActivityFeed']
-                groups = feed_data.get('list', {}).get('groups', [])
-                page_items = [item for g in groups if 'items' in g for item in g['items']]
-                feed.extend(page_items)
-                nextPageToken = feed_data.get('nextPageToken')
-            else:
-                raise Exception("Failed to parse activity feed. Check credentials or API changes.")
+            while nextPageToken is not None:
+                scrape_status["progress"] = f"Fetching activity page: {nextPageToken[:12]}..."
+                dbg.write(f"Requesting Page Token: {nextPageToken[:20]}...\n")
+                dbg.flush()
+                
+                payload = activity_query.replace("FIRST_PAGE", nextPageToken)
+                response_json = make_graphql_request(graphql_url, payload, client_id, access_token)
+                
+                if 'data' in response_json and 'rtlRewardsActivityFeed' in response_json['data']:
+                    feed_data = response_json['data']['rtlRewardsActivityFeed']
+                    groups = feed_data.get('list', {}).get('groups', [])
+                    page_items = [item for g in groups if 'items' in g for item in g['items']]
+                    feed.extend(page_items)
+                    
+                    nextPageToken = feed_data.get('nextPageToken')
+                    dbg.write(f"  Groups: {len(groups)}, Items: {len(page_items)}\n")
+                    dbg.write(f"  Next Page Token: {nextPageToken[:20] if nextPageToken else 'None'}\n")
+                    dbg.flush()
+                else:
+                    dbg.write(f"  ERROR: Invalid response structure: {response_json}\n")
+                    dbg.flush()
+                    raise Exception("Failed to parse activity feed. Check credentials or API changes.")
         
         # Filter transactions that have receipts
         transactions = feed
@@ -178,6 +194,7 @@ def run_parsing():
         return 0
         
     all_items = []
+    seen_transactions = set()
     # Find all json files in data/raw
     for filename in os.listdir(RAW_DIR):
         if not filename.endswith('.json'):
@@ -211,6 +228,8 @@ def run_parsing():
                 is_online = False
                 date_str = None
                 location = (t.get('transaction') or {}).get('origin', 'Woolworths') or 'Woolworths'
+                order_or_invoice_no = None
+                transaction_details_no = None
                 
                 for tab in tabs:
                     if 'page' not in tab or not tab['page']:
@@ -222,6 +241,8 @@ def run_parsing():
                                 for item in c.get('orderItems', []):
                                     if item.get('description') in ['Date', 'Order Date']:
                                         date_str = item.get('value')
+                                    if item.get('description') in ['Invoice/Order Number', 'Order Number', 'Invoice Number', 'Order No']:
+                                        order_or_invoice_no = item.get('value')
                             elif c.get('__typename') == 'OnlineReceiptHeaderCard':
                                 sh = c.get('subheading')
                                 if sh and 'ABN' not in sh:
@@ -230,11 +251,25 @@ def run_parsing():
                         for d in tab['page']['details']:
                             if d.get('__typename') == 'ReceiptDetailsFooter':
                                 td = d.get('transactionDetails', '')
+                                transaction_details_no = td
                                 m = date_in_store_re.search(td)
                                 if m:
                                     date_str = td
                             elif d.get('__typename') == 'ReceiptDetailsHeader':
                                 location = d.get('title', location)
+                
+                # Deduplicate transactions
+                if is_online and order_or_invoice_no:
+                    fingerprint = f"online_{order_or_invoice_no}"
+                elif not is_online and transaction_details_no:
+                    fingerprint = f"instore_{transaction_details_no}"
+                else:
+                    amt = (t.get('transaction') or {}).get('amountAsDollars') or ''
+                    fingerprint = f"fallback_{date_str}_{location}_{amt}"
+                    
+                if fingerprint in seen_transactions:
+                    continue
+                seen_transactions.add(fingerprint)
                 
                 parsed_date = parse_date(date_str, is_online)
                 if not parsed_date:
