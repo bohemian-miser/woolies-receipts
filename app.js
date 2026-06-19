@@ -17,6 +17,12 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 async function initApp() {
+    // Populate credentials from localStorage
+    const savedClientId = localStorage.getItem('ww_client_id');
+    const savedAccessToken = localStorage.getItem('ww_access_token');
+    if (savedClientId) document.getElementById('client-id').value = savedClientId;
+    if (savedAccessToken) document.getElementById('access-token').value = savedAccessToken;
+
     showLoading("Checking data status...");
     try {
         const response = await fetch('/api/status');
@@ -829,6 +835,10 @@ async function startScrape() {
     let accessToken = document.getElementById('access-token').value.trim();
     const clientId = document.getElementById('client-id').value.trim();
     
+    if (!clientId) {
+        alert("Please enter the Everyday Rewards Client ID first!");
+        return;
+    }
     if (!accessToken) {
         alert("Please enter the Everyday Rewards access token (Authorization header value) first!");
         return;
@@ -838,6 +848,10 @@ async function startScrape() {
     if (accessToken.toLowerCase().startsWith('bearer ')) {
         accessToken = accessToken.substring(7).trim();
     }
+    
+    // Save to localStorage
+    localStorage.setItem('ww_client_id', clientId);
+    localStorage.setItem('ww_access_token', accessToken);
     
     showLoading("Initiating scraper thread...");
     try {
