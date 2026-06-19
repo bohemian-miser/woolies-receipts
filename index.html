@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Woolworths Receipt Analyzer</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body class="bg-gray-50 text-gray-800 font-sans min-h-screen">
+
+    <!-- Top Navbar -->
+    <nav class="bg-teal-700 text-white shadow-md">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex items-center justify-between h-16">
+                <div class="flex items-center">
+                    <span class="text-xl font-bold tracking-wider">🍏 Woolies Receipt Analyzer</span>
+                </div>
+                <div class="flex space-x-4">
+                    <button onclick="switchTab('dashboard')" id="tab-btn-dashboard" class="px-3 py-2 rounded-md text-sm font-medium bg-teal-800 text-white">Dashboard</button>
+                    <button onclick="switchTab('search')" id="tab-btn-search" class="px-3 py-2 rounded-md text-sm font-medium hover:bg-teal-600 text-teal-100">Search & Analyze</button>
+                    <button onclick="switchTab('cooccurrence')" id="tab-btn-cooccurrence" class="px-3 py-2 rounded-md text-sm font-medium hover:bg-teal-600 text-teal-100">Smart Insights</button>
+                    <button onclick="switchTab('settings')" id="tab-btn-settings" class="px-3 py-2 rounded-md text-sm font-medium hover:bg-teal-600 text-teal-100 flex items-center">
+                        <span>Data & Scraper</span>
+                        <span id="scrape-badge" class="ml-2 w-2.5 h-2.5 rounded-full bg-gray-400 hidden"></span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content Area -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        
+        <!-- Loading State -->
+        <div id="loading-overlay" class="hidden fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center z-50">
+            <div class="bg-white p-6 rounded-lg shadow-xl flex flex-col items-center space-y-4 max-w-sm w-full">
+                <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-teal-700"></div>
+                <p id="loading-text" class="text-gray-700 font-semibold">Loading data...</p>
+            </div>
+        </div>
+
+        <!-- 1. DASHBOARD TAB -->
+        <section id="tab-dashboard" class="tab-content space-y-6">
+            <!-- Stats Grid -->
+            <div class="grid grid-cols-1 md:grid-cols-4 gap-6">
+                <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 flex flex-col justify-between">
+                    <span class="text-sm font-semibold text-gray-500 uppercase">Total Spend</span>
+                    <span id="stat-total-spend" class="text-3xl font-bold text-teal-700 mt-2">$0.00</span>
+                    <span class="text-xs text-gray-400 mt-1" id="stat-date-range">No data available</span>
+                </div>
+                <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 flex flex-col justify-between">
+                    <span class="text-sm font-semibold text-gray-500 uppercase">Total Items bought</span>
+                    <span id="stat-total-items" class="text-3xl font-bold text-gray-700 mt-2">0</span>
+                    <span class="text-xs text-gray-400 mt-1" id="stat-average-basket">Average $0.00 / trip</span>
+                </div>
+                <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 flex flex-col justify-between">
+                    <span class="text-sm font-semibold text-gray-500 uppercase">Shopping Trips</span>
+                    <span id="stat-trips-count" class="text-3xl font-bold text-gray-700 mt-2">0</span>
+                    <span class="text-xs text-gray-400 mt-1" id="stat-frequency">Every 0 days</span>
+                </div>
+                <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 flex flex-col justify-between">
+                    <span class="text-sm font-semibold text-gray-500 uppercase">Online vs In-Store</span>
+                    <div class="flex items-center space-x-4 mt-2">
+                        <div>
+                            <span id="stat-pct-online" class="text-xl font-bold text-teal-600">0%</span>
+                            <span class="block text-2xs text-gray-400">Online</span>
+                        </div>
+                        <div class="border-l border-gray-200 h-8"></div>
+                        <div>
+                            <span id="stat-pct-instore" class="text-xl font-bold text-amber-600">0%</span>
+                            <span class="block text-2xs text-gray-400">In-Store</span>
+                        </div>
+                    </div>
+                    <span class="text-xs text-gray-400 mt-1" id="stat-primary-location">Main location: None</span>
+                </div>
+            </div>
+
+            <!-- Spend Chart -->
+            <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100">
+                <div class="flex justify-between items-center mb-4">
+                    <h2 class="text-lg font-bold text-gray-800">Spend History over Time</h2>
+                    <div class="flex space-x-2">
+                        <button onclick="updateSpendChartTimeframe('week')" id="tf-week" class="px-3 py-1 text-xs rounded bg-gray-100 text-gray-600 hover:bg-gray-200 font-medium">Weekly</button>
+                        <button onclick="updateSpendChartTimeframe('month')" id="tf-month" class="px-3 py-1 text-xs rounded bg-teal-100 text-teal-700 hover:bg-teal-200 font-medium">Monthly</button>
+                    </div>
+                </div>
+                <div class="relative h-96 w-full">
+                    <canvas id="spendChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Top Categories & Frequent items -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <!-- Top Categories -->
+                <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100">
+                    <h2 class="text-lg font-bold text-gray-800 mb-4">Top Departments (Online orders only)</h2>
+                    <div class="relative h-64 w-full">
+                        <canvas id="categoryChart"></canvas>
+                    </div>
+                </div>
+
+                <!-- Regular Purchases / Top Items -->
+                <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 flex flex-col">
+                    <h2 class="text-lg font-bold text-gray-800 mb-4">My Regulars (Most Frequent Purchases)</h2>
+                    <div class="overflow-x-auto flex-grow">
+                        <table class="min-w-full divide-y divide-gray-200">
+                            <thead class="bg-gray-50">
+                                <tr>
+                                    <th class="px-4 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Item Description</th>
+                                    <th class="px-4 py-2 text-center text-xs font-semibold text-gray-500 uppercase">Times Bought</th>
+                                    <th class="px-4 py-2 text-right text-xs font-semibold text-gray-500 uppercase">Last Price</th>
+                                </tr>
+                            </thead>
+                            <tbody id="regulars-table-body" class="divide-y divide-gray-200 text-sm">
+                                <tr>
+                                    <td colspan="3" class="px-4 py-8 text-center text-gray-400">No data loaded yet.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 2. SEARCH & FILTER TAB -->
+        <section id="tab-search" class="tab-content hidden space-y-6">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                
+                <!-- Left: Search and Table -->
+                <div class="lg:col-span-2 bg-white p-6 rounded-lg shadow-sm border border-gray-100 flex flex-col space-y-4">
+                    <div class="flex items-center space-x-4">
+                        <div class="relative flex-grow">
+                            <input type="text" id="search-input" onkeyup="handleSearchKeyUp(event)" placeholder="Search items (e.g. milk, banana, chocolate)..." class="w-full pl-10 pr-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-teal-500">
+                            <svg class="w-5 h-5 text-gray-400 absolute left-3 top-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                        </div>
+                        <button onclick="executeSearch()" class="px-4 py-2 bg-teal-700 text-white font-semibold rounded-lg hover:bg-teal-800 transition duration-150">Search</button>
+                    </div>
+
+                    <!-- Search Controls -->
+                    <div id="search-controls" class="flex justify-between items-center text-xs text-gray-500 pt-2 hidden">
+                        <div>
+                            Found <span id="search-results-count" class="font-bold text-teal-700">0</span> unique descriptions
+                        </div>
+                        <div class="space-x-3">
+                            <button onclick="selectAllSearch(true)" class="text-teal-600 hover:underline font-medium">Select All</button>
+                            <button onclick="selectAllSearch(false)" class="text-teal-600 hover:underline font-medium">Clear Selection</button>
+                        </div>
+                    </div>
+
+                    <!-- Table container -->
+                    <div class="overflow-x-auto border border-gray-200 rounded-lg flex-grow max-h-[500px]">
+                        <table class="min-w-full divide-y divide-gray-200">
+                            <thead class="bg-gray-50 sticky top-0 z-10">
+                                <tr>
+                                    <th class="px-4 py-2 text-left text-xs font-semibold text-gray-500 uppercase w-10"></th>
+                                    <th class="px-4 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Description</th>
+                                    <th class="px-4 py-2 text-center text-xs font-semibold text-gray-500 uppercase">Times Bought</th>
+                                    <th class="px-4 py-2 text-center text-xs font-semibold text-gray-500 uppercase">Qty Sum</th>
+                                    <th class="px-4 py-2 text-center text-xs font-semibold text-gray-500 uppercase">Date Range</th>
+                                    <th class="px-4 py-2 text-right text-xs font-semibold text-gray-500 uppercase">Unit Price Range</th>
+                                </tr>
+                            </thead>
+                            <tbody id="search-table-body" class="divide-y divide-gray-200 text-sm">
+                                <tr>
+                                    <td colspan="6" class="px-4 py-8 text-center text-gray-400">Search for terms like 'milk' to display matching products.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- Right: Chart and Aggregate Panel -->
+                <div class="space-y-6">
+                    <!-- Single Item Panel -->
+                    <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100">
+                        <h3 class="text-md font-bold text-gray-800 mb-2">Item Trend</h3>
+                        <p id="single-item-title" class="text-xs text-gray-500 italic mb-4">Click any row description in the table to display its price over time.</p>
+                        
+                        <div id="single-item-chart-container" class="relative h-64 w-full hidden">
+                            <canvas id="singleItemChart"></canvas>
+                        </div>
+                    </div>
+
+                    <!-- Selected Aggregated Panel -->
+                    <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 flex flex-col">
+                        <div class="flex justify-between items-center mb-4">
+                            <h3 class="text-md font-bold text-gray-800">Aggregated Group Analysis</h3>
+                            <span id="agg-badge" class="px-2 py-0.5 text-xs rounded bg-teal-100 text-teal-800 font-bold">0 Selected</span>
+                        </div>
+                        <p id="agg-description" class="text-xs text-gray-500 mb-4">Check multiple items to analyze aggregate spend and consumption patterns for a group (e.g. all milk types).</p>
+                        
+                        <div id="agg-stats" class="grid grid-cols-2 gap-4 text-xs mb-4 hidden">
+                            <div class="bg-gray-50 p-2 rounded">
+                                <span class="block text-gray-400">Total Group Spend</span>
+                                <span id="agg-total-spend" class="text-base font-bold text-teal-700">$0.00</span>
+                            </div>
+                            <div class="bg-gray-50 p-2 rounded">
+                                <span class="block text-gray-400">Average Unit Price</span>
+                                <span id="agg-avg-price" class="text-base font-bold text-gray-700">$0.00</span>
+                            </div>
+                        </div>
+
+                        <div id="agg-chart-container" class="relative h-64 w-full hidden">
+                            <canvas id="aggChart"></canvas>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 3. COOCCURRENCE & INSIGHTS TAB -->
+        <section id="tab-cooccurrence" class="tab-content hidden space-y-6">
+            <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100">
+                <h2 class="text-lg font-bold text-gray-800 mb-2">Item Co-Occurrence (Market Basket Analysis)</h2>
+                <p class="text-sm text-gray-500 mb-6">Discover which items you frequently buy together in the same shopping trip. Based on conditional probabilities: "When you buy X, how likely are you to also buy Y?"</p>
+                
+                <div class="flex items-center space-x-4 mb-6">
+                    <div>
+                        <label for="min-support" class="block text-xs font-semibold text-gray-500 uppercase">Min Transactions Co-occurred</label>
+                        <select id="min-support" onchange="runCooccurrenceAnalysis()" class="mt-1 block w-40 rounded-md border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-sm py-1.5 px-2 border">
+                            <option value="2" selected>2 or more trips</option>
+                            <option value="3">3 or more trips</option>
+                            <option value="5">5 or more trips</option>
+                            <option value="10">10 or more trips</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="min-confidence" class="block text-xs font-semibold text-gray-500 uppercase">Min Confidence (%)</label>
+                        <select id="min-confidence" onchange="runCooccurrenceAnalysis()" class="mt-1 block w-40 rounded-md border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-sm py-1.5 px-2 border">
+                            <option value="20">20% probability</option>
+                            <option value="40" selected>40% probability</option>
+                            <option value="60">60% probability</option>
+                            <option value="80">80% probability</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="overflow-x-auto border border-gray-200 rounded-lg max-h-[600px]">
+                    <table class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50 sticky top-0 z-10">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">If you buy (Item A)</th>
+                                <th class="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase tracking-wider"></th>
+                                <th class="px-6 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Then you also buy (Item B)</th>
+                                <th class="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase tracking-wider">Probability (Confidence)</th>
+                                <th class="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase tracking-wider">Trips Together (Support)</th>
+                                <th class="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase tracking-wider">Lift Ratio</th>
+                            </tr>
+                        </thead>
+                        <tbody id="insights-table-body" class="divide-y divide-gray-200 text-sm">
+                            <tr>
+                                <td colspan="6" class="px-6 py-12 text-center text-gray-400">Loading insights...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- 4. DATA & SCRAPER SETTINGS TAB -->
+        <section id="tab-settings" class="tab-content hidden space-y-6">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                
+                <!-- Left column: Scraping -->
+                <div class="md:col-span-2 space-y-6">
+                    <!-- Scraper Form -->
+                    <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100">
+                        <h2 class="text-lg font-bold text-gray-800 mb-2">Scrape New eReceipts</h2>
+                        <p class="text-xs text-gray-500 mb-6">Enter your credentials to connect directly to Woolworths Everyday Rewards API and download your latest receipts to disk.</p>
+                        
+                        <div class="space-y-4">
+                            <div>
+                                <label for="client-id" class="block text-xs font-bold text-gray-600 uppercase">Everyday Rewards Client ID</label>
+                                <input type="text" id="client-id" value="8h41mMOiDULmlLT28xKSv5ITpp3XBRvH" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-sm p-2 border font-mono">
+                            </div>
+                            <div>
+                                <label for="access-token" class="block text-xs font-bold text-gray-600 uppercase">Everyday Rewards Authorization Header / Access Token</label>
+                                <input type="text" id="access-token" placeholder="Bearer eyJhbGciOiJ..." class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-sm p-2 border font-mono">
+                                <span class="text-3xs text-gray-400 mt-1 block">Paste either the full 'Authorization' header value (including "Bearer") or just the token. The script handles both.</span>
+                            </div>
+
+                            <!-- Action button -->
+                            <div class="flex items-center space-x-4 pt-2">
+                                <button id="btn-start-scrape" onclick="startScrape()" class="px-6 py-2 bg-teal-700 text-white font-semibold rounded-lg hover:bg-teal-800 transition duration-150 shadow-sm">
+                                    Start Fetching Receipts
+                                </button>
+                                <div id="scraper-status-text" class="text-xs text-gray-500 font-medium">Scraper is idle.</div>
+                            </div>
+
+                            <!-- Scraper progress bar -->
+                            <div id="scraper-progress-container" class="space-y-2 pt-2 hidden">
+                                <div class="w-full bg-gray-200 rounded-full h-2">
+                                    <div id="scraper-progress-bar" class="bg-teal-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                                </div>
+                                <div class="flex justify-between text-2xs text-gray-400">
+                                    <span id="scraper-details">Fetching page...</span>
+                                    <span id="scraper-percent">0%</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Instructions Panel -->
+                    <div class="bg-teal-50 border border-teal-200 p-6 rounded-lg">
+                        <h3 class="text-teal-900 font-bold mb-3 flex items-center">
+                            <svg class="w-5 h-5 text-teal-700 mr-2" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"></path></svg>
+                            How to get Client ID & Access Token
+                        </h3>
+                        <ol class="list-decimal list-inside space-y-2 text-sm text-teal-800">
+                            <li>Open Google Chrome or Firefox and log in to <a href="https://www.everyday.com.au/index.html#/my-activity" target="_blank" class="underline hover:text-teal-900 font-bold">Everyday Activity Portal</a>.</li>
+                            <li>Press <kbd class="px-1.5 py-0.5 bg-white border border-teal-300 rounded text-xs shadow-sm font-semibold">Ctrl + Shift + I</kbd> (Windows/Linux) or <kbd class="px-1.5 py-0.5 bg-white border border-teal-300 rounded text-xs shadow-sm font-semibold">Cmd + Opt + I</kbd> (Mac) to open the browser's developer tools.</li>
+                            <li>Select the <strong>Console</strong> tab, type <code class="bg-teal-100 px-1 py-0.5 rounded font-mono text-xs text-teal-900 font-bold">defaultClientId</code> and hit Enter. Copy that string for the Client ID field (usually matches the prefilled default).</li>
+                            <li>Select the <strong>Network</strong> tab, then search forgraphql in the filter. Click on any graphql post request.</li>
+                            <li>Under **Headers**, scroll down to find the **Request Headers** section and copy the full **authorization** header value (which starts with <code class="bg-teal-100 px-1 py-0.5 rounded font-mono text-xs text-teal-900 font-bold">Bearer ...</code>).</li>
+                            <li>Paste the copied authorization header value into the Access Token field above. Note: this token expires every 30 minutes!</li>
+                        </ol>
+                    </div>
+                </div>
+
+                <!-- Right column: Local disk manager -->
+                <div class="space-y-6">
+                    <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100">
+                        <h2 class="text-lg font-bold text-gray-800 mb-4">Local Directory Manager</h2>
+                        
+                        <div class="space-y-4">
+                            <!-- Import Zip -->
+                            <div class="p-4 bg-gray-50 border border-gray-200 rounded-lg space-y-2">
+                                <h3 class="text-sm font-bold text-gray-700">Import /tmp/ww.zip</h3>
+                                <p class="text-2xs text-gray-500">Unpack the existing archived receipt data directly on the host machine.</p>
+                                <button onclick="importLocalZip()" class="w-full py-2 bg-gray-700 hover:bg-gray-800 text-white font-semibold rounded text-xs transition duration-150">Import Archive</button>
+                            </div>
+
+                            <!-- Parse raw files -->
+                            <div class="p-4 bg-teal-50 border border-teal-100 rounded-lg space-y-2">
+                                <h3 class="text-sm font-bold text-teal-900">Parse Raw Files</h3>
+                                <p class="text-2xs text-teal-700">Convert raw scraped JSON receipt logs into the standardised tabular format (processed.json).</p>
+                                <button onclick="parseRawFiles()" class="w-full py-2 bg-teal-700 hover:bg-teal-800 text-white font-semibold rounded text-xs transition duration-150">Parse & Standardise</button>
+                            </div>
+
+                            <!-- Raw file list -->
+                            <div>
+                                <h3 class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Raw Files Saved to disk</h3>
+                                <ul id="raw-files-list" class="divide-y divide-gray-100 text-xs border border-gray-100 rounded-lg max-h-48 overflow-y-auto">
+                                    <li class="p-2 text-center text-gray-400">No raw files.</li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- JS script -->
+    <script src="app.js"></script>
+</body>
+</html>
