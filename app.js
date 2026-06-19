@@ -571,9 +571,12 @@ function updateAggregateStats() {
     const chartContainer = document.getElementById('agg-chart-container');
     const descText = document.getElementById('agg-description');
     
+    const purchasesContainer = document.getElementById('selected-purchases-container');
+    
     if (count === 0) {
         statsContainer.classList.add('hidden');
         chartContainer.classList.add('hidden');
+        purchasesContainer.classList.add('hidden');
         descText.classList.remove('hidden');
         if (charts.agg) charts.agg.destroy();
         return;
@@ -582,6 +585,7 @@ function updateAggregateStats() {
     descText.classList.add('hidden');
     statsContainer.classList.remove('hidden');
     chartContainer.classList.remove('hidden');
+    purchasesContainer.classList.remove('hidden');
     
     // Gather matching items
     const matched = receiptItems.filter(it => selectedDescriptions.has(it.description));
@@ -591,6 +595,38 @@ function updateAggregateStats() {
     
     document.getElementById('agg-total-spend').innerText = `$${totalSpend.toFixed(2)}`;
     document.getElementById('agg-avg-price').innerText = `$${avgPrice.toFixed(2)}`;
+    
+    // Render individual purchase records
+    const purchasesBody = document.getElementById('purchases-table-body');
+    purchasesBody.innerHTML = '';
+    
+    // Sort matched items by date descending (most recent first)
+    const sortedMatched = [...matched].sort((a, b) => new Date(b.date) - new Date(a.date));
+    
+    document.getElementById('purchase-records-count').innerText = `${sortedMatched.length} Records`;
+    
+    if (sortedMatched.length === 0) {
+        purchasesBody.innerHTML = `
+            <tr>
+                <td colspan="7" class="px-4 py-8 text-center text-gray-400">No purchase records found for the selected items.</td>
+            </tr>
+        `;
+    } else {
+        sortedMatched.forEach(item => {
+            const tr = document.createElement('tr');
+            tr.className = 'hover:bg-gray-50';
+            tr.innerHTML = `
+                <td class="px-4 py-2 whitespace-nowrap text-gray-600 font-mono">${item.date || 'N/A'}</td>
+                <td class="px-4 py-2 font-medium text-gray-800">${item.description}</td>
+                <td class="px-4 py-2 text-gray-600">${item.location || 'N/A'}</td>
+                <td class="px-4 py-2 text-center text-gray-700">${item.quantity || 1}</td>
+                <td class="px-4 py-2 text-center text-gray-500">${item.unit || 'each'}</td>
+                <td class="px-4 py-2 text-right text-gray-700 font-mono">$${(item.unit_price || 0).toFixed(2)}</td>
+                <td class="px-4 py-2 text-right text-teal-700 font-bold font-mono">$${(item.price || 0).toFixed(2)}</td>
+            `;
+            purchasesBody.appendChild(tr);
+        });
+    }
     
     // Group spend by date to show timeline of this combined cohort
     const dateSpends = {};
