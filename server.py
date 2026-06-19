@@ -112,7 +112,7 @@ def scrape_worker(client_id, access_token):
                     page_items = [item for g in groups if 'items' in g for item in g['items']]
                     feed.extend(page_items)
                     
-                    nextPageToken = feed_data.get('nextPageToken')
+                    nextPageToken = feed_data.get('list', {}).get('nextPageToken')
                     dbg.write(f"  Groups: {len(groups)}, Items: {len(page_items)}\n")
                     dbg.write(f"  Next Page Token: {nextPageToken[:20] if nextPageToken else 'None'}\n")
                     dbg.flush()
