@@ -1,5 +1,7 @@
 # Woolworths Everyday Rewards Receipt Analyzer
 
+![Dashboard Preview](ww.png)
+
 A lightweight, zero-dependency static web application designed to run on `localhost`. It provides tools to scrape Everyday Rewards eReceipts directly from the Woolworths GraphQL API, store them locally, standardise the receipt structures, and perform spend analytics and item co-occurrence (market basket) rule mining.
 
 ## Features
@@ -48,14 +50,13 @@ If you have previously scraped or saved receipt JSON logs:
 
 To fetch receipts directly from Woolworths:
 1. Open Google Chrome or Firefox and log in to [Everyday Rewards Activity](https://www.everyday.com.au/index.html#/my-activity).
-2. Open the developer tools console (<kbd>Ctrl + Shift + I</kbd> or <kbd>Cmd + Opt + I</kbd>).
-3. Type `defaultClientId` in the console prompt and copy the returned string (prefills automatically in Settings).
-4. Select the **Network** tab in devtools. In the filter box, type `graphql`.
-5. Perform an action like refreshing the page, and click on any matching `graphql` request.
-6. Under **Headers** -> **Request Headers**, look for the **authorization** header and copy the entire string (e.g. `Bearer ey...`).
-7. In the Web App's **Data & Scraper** settings, paste the authorization header into the **Access Token** field.
-8. Click **Start Fetching Receipts**.
-9. Once completed, click **Parse & Standardise**.
+2. Open the browser's developer tools (<kbd>Ctrl + Shift + I</kbd> or <kbd>Cmd + Opt + I</kbd>) and select the **Network** tab.
+3. In the filter box, type `graphql`. Refresh the page if needed to trigger network requests.
+4. Click on any matching `graphql` POST request. Under the **Headers** tab, scroll down to the **Request Headers** section.
+5. Copy the full **authorization** header value (starts with `Bearer ...`) and paste it into the **Authorization** input on the **Data & Scraper** tab.
+6. Copy the **client_id** header value and paste it into the **Client_id** input.
+7. Click **Start Fetching Receipts**.
+8. Once completed, click **Parse & Standardise**.
 
 ## File Structure
 
@@ -65,3 +66,11 @@ To fetch receipts directly from Woolworths:
 - `styles.css`: Scrollbar and tab styling additions.
 - `data/raw/`: Folder containing raw scraped receipt JSON chunks.
 - `data/processed.json`: Consolidated, standardised dataset loaded by the charts.
+
+
+
+
+TODO:
+* Maybe get an LLM to help classify things and answer questions
+* Join the dashboard and search/Analysis view into a single page that allows you to manage time and selections
+* Improve smart insights, currently it's pretty dumb
