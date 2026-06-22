@@ -1,3 +1,11 @@
+// Register Chart.js zoom plugin globally if loaded
+if (typeof Chart !== 'undefined') {
+    const zoomPlugin = window.ChartZoom || window.ChartjsPluginZoom;
+    if (zoomPlugin) {
+        Chart.register(zoomPlugin);
+    }
+}
+
 // Application state
 let receiptItems = [];
 let charts = {};
@@ -5,6 +13,11 @@ let selectedDescriptions = new Set();
 let currentSpendChartTimeframe = 'month';
 let activeTab = 'dashboard';
 let currentSearchTerm = '';
+let sizeOverrides = {};
+let renderedOverrideDescriptions = new Set();
+let currentSearchResults = [];
+let activeSearchCategory = null;
+let onlyShowSelected = false;
 
 // Dom Elements
 const loadingOverlay = document.getElementById('loading-overlay');
@@ -37,12 +50,12 @@ async function initApp() {
             // No processed data, guide user to settings
             hideLoading();
             switchTab('settings');
-            alert("Welcome! No processed data found. Please click 'Import Archive' if you have /tmp/ww.zip, or enter credentials and click 'Start Fetching Receipts'. After raw files are ready, click 'Parse & Standardise'.");
+            alert("Welcome! No processed data found. Please upload your .json export files in the 'Import existing exports' section, or enter credentials and click 'Start Fetching Receipts'. After raw files are ready, click 'Parse & Standardise'.");
         }
     } catch (e) {
         console.error(e);
         hideLoading();
-        alert("Error connecting to server. Please ensure python server.py is running on localhost:8000.");
+        alert("Error connecting to server. Please ensure python server.py is running on localhost:8005.");
     }
 }
 
@@ -59,6 +72,7 @@ async function loadProcessedData() {
         // Render all views
         renderDashboard();
         runCooccurrenceAnalysis();
+        executeSearch();
     } catch (e) {
         console.error(e);
         hideLoading();
@@ -100,19 +114,45 @@ function hideLoading() {
 // ==========================================
 // 1. DASHBOARD VIEW
 // ==========================================
-function renderDashboard() {
+function renderDashboard(startDate, endDate, fromZoom = false) {
     if (!receiptItems || receiptItems.length === 0) return;
     
     // Sort items by date ascending
     receiptItems.sort((a, b) => new Date(a.date) - new Date(b.date));
     
+    const startMs = startDate ? new Date(startDate).getTime() : null;
+    const endMs = endDate ? new Date(endDate).getTime() : null;
+    
+    const filteredItems = receiptItems.filter(item => {
+        if (!item.date) return false;
+        if (startMs || endMs) {
+            const itemTime = new Date(item.date).getTime();
+            if (startMs && itemTime < startMs) return false;
+            if (endMs && itemTime > endMs) return false;
+        }
+        return true;
+    });
+
+    if (filteredItems.length === 0) {
+        document.getElementById('stat-total-spend').innerText = "$0.00";
+        document.getElementById('stat-date-range').innerText = "No records in range";
+        document.getElementById('stat-total-items').innerText = "0";
+        document.getElementById('stat-average-basket').innerText = "Average $0.00 / trip";
+        document.getElementById('stat-trips-count').innerText = "0";
+        document.getElementById('stat-frequency').innerText = "No trips recorded";
+        document.getElementById('stat-pct-online').innerText = "0%";
+        document.getElementById('stat-pct-instore').innerText = "0%";
+        document.getElementById('stat-primary-location').innerText = "Main: None ($0)";
+        return;
+    }
+    
     // Stats calculation
-    const totalSpend = receiptItems.reduce((sum, item) => sum + item.price, 0);
-    const totalItemsCount = receiptItems.reduce((sum, item) => sum + item.quantity, 0);
+    const totalSpend = filteredItems.reduce((sum, item) => sum + item.price, 0);
+    const totalItemsCount = filteredItems.reduce((sum, item) => sum + item.quantity, 0);
     
     // Get unique trips
     const trips = {};
-    receiptItems.forEach(item => {
+    filteredItems.forEach(item => {
         const id = item.transaction_id || item.date;
         if (!trips[id]) {
             trips[id] = {
@@ -125,8 +165,8 @@ function renderDashboard() {
     const tripsCount = Object.keys(trips).length;
     
     // Date Range
-    const firstDateStr = receiptItems[0].date;
-    const lastDateStr = receiptItems[receiptItems.length - 1].date;
+    const firstDateStr = filteredItems[0].date;
+    const lastDateStr = filteredItems[filteredItems.length - 1].date;
     const firstDate = new Date(firstDateStr);
     const lastDate = new Date(lastDateStr);
     const dateSpanDays = Math.max(1, Math.round((lastDate - firstDate) / (1000 * 60 * 60 * 24)));
@@ -146,7 +186,7 @@ function renderDashboard() {
         : 'Single trip recorded';
         
     // Online vs Instore Pct
-    const onlineSpend = receiptItems.filter(it => it.is_online).reduce((sum, it) => sum + it.price, 0);
+    const onlineSpend = filteredItems.filter(it => it.is_online).reduce((sum, it) => sum + it.price, 0);
     const instoreSpend = totalSpend - onlineSpend;
     const onlinePct = totalSpend > 0 ? (onlineSpend / totalSpend) * 100 : 0;
     const instorePct = totalSpend > 0 ? (instoreSpend / totalSpend) * 100 : 0;
@@ -155,7 +195,7 @@ function renderDashboard() {
     
     // Primary Location
     const locations = {};
-    receiptItems.forEach(it => {
+    filteredItems.forEach(it => {
         locations[it.location] = (locations[it.location] || 0) + it.price;
     });
     let topLoc = 'None';
@@ -169,9 +209,11 @@ function renderDashboard() {
     document.getElementById('stat-primary-location').innerText = `Main: ${topLoc} ($${topLocSpend.toFixed(0)})`;
 
     // Render charts
-    renderSpendChart();
-    renderCategoryChart();
-    renderRegularsTable();
+    if (!fromZoom) {
+        renderSpendChart();
+    }
+    renderCategoryChart(startDate, endDate);
+    renderRegularsTable(startDate, endDate);
 }
 
 function updateSpendChartTimeframe(tf) {
@@ -188,10 +230,13 @@ function updateSpendChartTimeframe(tf) {
 // Generate Date ranges keys for charts
 function getYearWeekKey(date) {
     const d = new Date(date);
-    d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-    const year = d.getUTCFullYear();
-    const week = Math.ceil((((d - new Date(Date.UTC(year, 0, 1))) / 86400000) + 1) / 7);
-    return `${year}-W${week.toString().padStart(2, '0')}`;
+    const day = d.getDay();
+    const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+    const monday = new Date(d.setDate(diff));
+    const y = monday.getFullYear();
+    const m = (monday.getMonth() + 1).toString().padStart(2, '0');
+    const r = monday.getDate().toString().padStart(2, '0');
+    return `${y}-${m}-${r}`;
 }
 
 function getYearMonthKey(date) {
@@ -243,19 +288,19 @@ function renderSpendChart() {
         }
     } else {
         // Weekly gaps
-        let [curYr, curWk] = currentKey.split('-W').map(Number);
-        const [lastYr, lastWk] = lastKey.split('-W').map(Number);
+        let currentDate = new Date(sortedKeys[0]);
+        const endDate = new Date(sortedKeys[sortedKeys.length - 1]);
         
-        while (curYr < lastYr || (curYr === lastYr && curWk <= lastWk)) {
-            const keyStr = `${curYr}-W${curWk.toString().padStart(2, '0')}`;
+        while (currentDate <= endDate) {
+            const y = currentDate.getFullYear();
+            const m = (currentDate.getMonth() + 1).toString().padStart(2, '0');
+            const r = currentDate.getDate().toString().padStart(2, '0');
+            const keyStr = `${y}-${m}-${r}`;
+            
             timelineLabels.push(keyStr);
             timelineData.push(groups[keyStr] || 0.0);
             
-            curWk++;
-            if (curWk > 53) { // rough approximation
-                curWk = 1;
-                curYr++;
-            }
+            currentDate.setDate(currentDate.getDate() + 7);
         }
     }
 
@@ -277,7 +322,22 @@ function renderSpendChart() {
             responsive: true,
             maintainAspectRatio: false,
             plugins: {
-                legend: { display: false }
+                legend: { display: false },
+                zoom: {
+                    pan: {
+                        enabled: false
+                    },
+                    zoom: {
+                        drag: {
+                            enabled: true,
+                            backgroundColor: 'rgba(15, 118, 110, 0.15)',
+                            borderColor: '#0f766e',
+                            borderWidth: 1
+                        },
+                        mode: 'x',
+                        onZoomComplete: ({chart}) => handleSpendChartRangeChange(chart)
+                    }
+                }
             },
             scales: {
                 y: {
@@ -287,17 +347,70 @@ function renderSpendChart() {
             }
         }
     });
+    
+    canvas.ondblclick = resetSpendChartZoom;
 }
 
-function renderCategoryChart() {
+function labelToDateRange(label, timeframe) {
+    if (timeframe === 'month') {
+        const [year, month] = label.split('-').map(Number);
+        const startDate = new Date(year, month - 1, 1, 0, 0, 0, 0);
+        const endDate = new Date(year, month, 0, 23, 59, 59, 999);
+        return { startDate, endDate };
+    } else {
+        const startDate = new Date(label);
+        startDate.setHours(0, 0, 0, 0);
+        
+        const endDate = new Date(startDate.getTime());
+        endDate.setDate(endDate.getDate() + 6);
+        endDate.setHours(23, 59, 59, 999);
+        
+        return { startDate, endDate };
+    }
+}
+
+function handleSpendChartRangeChange(chart) {
+    if (!chart || !chart.scales || !chart.scales.x) return;
+    const minIndex = Math.max(0, Math.floor(chart.scales.x.min));
+    const maxIndex = Math.min(chart.data.labels.length - 1, Math.ceil(chart.scales.x.max));
+    
+    if (minIndex > maxIndex) return;
+    
+    const startLabel = chart.data.labels[minIndex];
+    const endLabel = chart.data.labels[maxIndex];
+    
+    if (!startLabel || !endLabel) return;
+    
+    const startRange = labelToDateRange(startLabel, currentSpendChartTimeframe);
+    const endRange = labelToDateRange(endLabel, currentSpendChartTimeframe);
+    
+    renderDashboard(startRange.startDate, endRange.endDate, true);
+}
+
+function resetSpendChartZoom() {
+    if (charts.spend) {
+        charts.spend.resetZoom();
+        renderDashboard();
+    }
+}
+
+function renderCategoryChart(startDate, endDate) {
     const canvas = document.getElementById('categoryChart');
     if (charts.category) charts.category.destroy();
     
     const categories = {};
+    const startMs = startDate ? startDate.getTime() : null;
+    const endMs = endDate ? endDate.getTime() : null;
+    
     receiptItems.forEach(item => {
-        if (item.category) {
-            categories[item.category] = (categories[item.category] || 0) + item.price;
+        if (!item.category) return;
+        if (startMs || endMs) {
+            if (!item.date) return;
+            const itemTime = new Date(item.date).getTime();
+            if (startMs && itemTime < startMs) return;
+            if (endMs && itemTime > endMs) return;
         }
+        categories[item.category] = (categories[item.category] || 0) + item.price;
     });
     
     // Sort categories by spend descending
@@ -327,15 +440,33 @@ function renderCategoryChart() {
     });
 }
 
-function renderRegularsTable() {
+function renderRegularsTable(startDate, endDate) {
     const tableBody = document.getElementById('regulars-table-body');
     tableBody.innerHTML = '';
+    
+    if (!receiptItems || receiptItems.length === 0) {
+        tableBody.innerHTML = '<tr><td colspan="3" class="px-4 py-8 text-center text-gray-400">No purchase history.</td></tr>';
+        return;
+    }
+    
+    const startMs = startDate ? startDate.getTime() : null;
+    const endMs = endDate ? endDate.getTime() : null;
+    
+    const filteredItems = receiptItems.filter(item => {
+        if (!item.date) return false;
+        if (startMs || endMs) {
+            const itemTime = new Date(item.date).getTime();
+            if (startMs && itemTime < startMs) return false;
+            if (endMs && itemTime > endMs) return false;
+        }
+        return true;
+    });
     
     // Group and count
     const freqs = {};
     const lastPrice = {};
     
-    receiptItems.forEach(item => {
+    filteredItems.forEach(item => {
         const desc = item.description;
         freqs[desc] = (freqs[desc] || 0) + 1;
         lastPrice[desc] = item.unit_price; // Will keep the latest chronologically because receiptItems is sorted ascending
@@ -346,7 +477,7 @@ function renderRegularsTable() {
         .slice(0, 10);
         
     if (sorted.length === 0) {
-        tableBody.innerHTML = '<tr><td colspan="3" class="px-4 py-8 text-center text-gray-400">No purchase history.</td></tr>';
+        tableBody.innerHTML = '<tr><td colspan="3" class="px-4 py-8 text-center text-gray-400">No purchase history in this window.</td></tr>';
         return;
     }
     
@@ -381,7 +512,6 @@ function handleSearchKeyUp(event) {
 function executeSearch() {
     const query = document.getElementById('search-input').value.toLowerCase().trim();
     currentSearchTerm = query;
-    if (!query) return;
     
     // Group unique descriptions matching the query
     const groups = {};
@@ -391,6 +521,7 @@ function executeSearch() {
             if (!groups[desc]) {
                 groups[desc] = {
                     description: desc,
+                    category: item.category || 'Other / General',
                     count: 0,
                     qtySum: 0,
                     dates: [],
@@ -404,27 +535,54 @@ function executeSearch() {
         }
     });
     
-    const results = Object.values(groups).sort((a, b) => b.count - a.count);
-    renderSearchResultsTable(results);
+    currentSearchResults = Object.values(groups).sort((a, b) => b.count - a.count);
+    activeSearchCategory = null;
     
-    // Reset selections and aggregate charts
-    selectedDescriptions.clear();
+    buildCategoryFilters(currentSearchResults);
+    renderSearchResultsTable();
+    
+    // Reset aggregate charts but keep selection
     updateAggregateStats();
     
     document.getElementById('search-controls').classList.remove('hidden');
-    document.getElementById('search-results-count').innerText = results.length;
 }
 
-function renderSearchResultsTable(results) {
+function renderSearchResultsTable() {
     const tableBody = document.getElementById('search-table-body');
     tableBody.innerHTML = '';
     
+    const results = currentSearchResults;
+    
     if (results.length === 0) {
         tableBody.innerHTML = '<tr><td colspan="6" class="px-4 py-8 text-center text-gray-400">No items found matching the query.</td></tr>';
+        document.getElementById('search-results-count').innerText = '0';
         return;
     }
     
-    results.forEach(group => {
+    // Filter results based on active category
+    let filteredResults = activeSearchCategory 
+        ? results.filter(item => (item.category || 'Other / General') === activeSearchCategory)
+        : results;
+        
+    // Filter to only show selected if toggle is active
+    if (onlyShowSelected) {
+        filteredResults = filteredResults.filter(item => selectedDescriptions.has(item.description));
+    }
+        
+    // Update results count display
+    const countSpan = document.getElementById('search-results-count');
+    if (activeSearchCategory) {
+        countSpan.innerText = `Showing ${filteredResults.length} of ${results.length}`;
+    } else {
+        countSpan.innerText = results.length;
+    }
+    
+    if (filteredResults.length === 0) {
+        tableBody.innerHTML = '<tr><td colspan="6" class="px-4 py-8 text-center text-gray-400">No items found in this category.</td></tr>';
+        return;
+    }
+    
+    filteredResults.forEach(group => {
         const tr = document.createElement('tr');
         tr.id = `search-row-${btoa(encodeURIComponent(group.description))}`;
         tr.className = 'cursor-pointer transition duration-75 hover:bg-teal-50/30';
@@ -457,6 +615,71 @@ function renderSearchResultsTable(results) {
     });
 }
 
+function buildCategoryFilters(results) {
+    const counts = {};
+    let total = results.length;
+    
+    results.forEach(item => {
+        const cat = item.category || 'Other / General';
+        counts[cat] = (counts[cat] || 0) + 1;
+    });
+    
+    const sortedCats = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    
+    const container = document.getElementById('search-category-filters');
+    container.innerHTML = '';
+    
+    if (total === 0) {
+        container.classList.add('hidden');
+        return;
+    }
+    container.classList.remove('hidden');
+    
+    // Create 'All' pill
+    const allBtn = createCategoryPill('All', total, true);
+    container.appendChild(allBtn);
+    
+    sortedCats.forEach(([cat, count]) => {
+        const btn = createCategoryPill(cat, count, false);
+        container.appendChild(btn);
+    });
+}
+
+function createCategoryPill(category, count, isActive) {
+    const btn = document.createElement('button');
+    btn.className = `px-2 py-0.5 rounded-full border text-xs transition duration-150 ` +
+        (isActive 
+            ? 'bg-teal-50 border-teal-500 text-teal-700 font-semibold' 
+            : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50');
+    btn.innerText = `${category} (${count})`;
+    btn.onclick = () => setSearchCategory(category === 'All' ? null : category);
+    return btn;
+}
+
+function setSearchCategory(category) {
+    activeSearchCategory = category;
+    
+    // Update the active styling of the pills
+    const container = document.getElementById('search-category-filters');
+    const buttons = container.querySelectorAll('button');
+    
+    buttons.forEach(btn => {
+        const text = btn.innerText;
+        const parenIndex = text.lastIndexOf(' (');
+        const catName = parenIndex !== -1 ? text.substring(0, parenIndex) : text;
+        
+        const isPillActive = (category === null && catName === 'All') || (category !== null && catName === category);
+        
+        if (isPillActive) {
+            btn.className = 'px-2 py-0.5 rounded-full border text-xs transition duration-150 bg-teal-50 border-teal-500 text-teal-700 font-semibold';
+        } else {
+            btn.className = 'px-2 py-0.5 rounded-full border text-xs transition duration-150 bg-white border-gray-300 text-gray-600 hover:bg-gray-50';
+        }
+    });
+    
+    renderSearchResultsTable();
+}
+
 function selectAllSearch(select) {
     const checkboxes = document.querySelectorAll('#search-table-body input[type="checkbox"]');
     checkboxes.forEach(cb => {
@@ -466,6 +689,8 @@ function selectAllSearch(select) {
     // Update state
     const rows = document.querySelectorAll('#search-table-body tr');
     rows.forEach(row => {
+        const checkbox = row.querySelector('input[type="checkbox"]');
+        if (!checkbox) return; // Skip rows without a checkbox (e.g. empty states)
         const descCell = row.cells[1];
         if (descCell) {
             const desc = descCell.innerText;
@@ -487,6 +712,15 @@ function toggleItemSelection(description, isChecked) {
         selectedDescriptions.delete(description);
     }
     updateAggregateStats();
+    
+    if (onlyShowSelected) {
+        renderSearchResultsTable();
+    }
+}
+
+function toggleOnlyShowSelected(checked) {
+    onlyShowSelected = checked;
+    renderSearchResultsTable();
 }
 
 // Single Item price timeline click
@@ -541,11 +775,30 @@ function selectSingleItemRow(description) {
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            plugins: {
+                zoom: {
+                    pan: {
+                        enabled: true,
+                        mode: 'x'
+                    },
+                    zoom: {
+                        wheel: {
+                            enabled: true,
+                            speed: 0.01
+                        },
+                        pinch: {
+                            enabled: true
+                        },
+                        mode: 'x'
+                    }
+                }
+            },
             scales: {
                 y: {
                     type: 'linear',
                     display: true,
                     position: 'left',
+                    beginAtZero: true,
                     ticks: { callback: v => `$${v}` },
                     title: { display: true, text: 'Price ($)' }
                 },
@@ -553,6 +806,7 @@ function selectSingleItemRow(description) {
                     type: 'linear',
                     display: true,
                     position: 'right',
+                    beginAtZero: true,
                     grid: { drawOnChartArea: false },
                     title: { display: true, text: 'Quantity' },
                     ticks: { stepSize: 1 }
@@ -562,30 +816,99 @@ function selectSingleItemRow(description) {
     });
 }
 
+// Helper functions for dynamic aggregation
+function getTimeKey(dateStr, timeAgg) {
+    if (!dateStr) return 'Unknown';
+    if (timeAgg === 'individual') {
+        return dateStr;
+    } else if (timeAgg === 'weekly') {
+        return getYearWeekKey(dateStr);
+    } else if (timeAgg === 'monthly') {
+        return getYearMonthKey(dateStr);
+    } else if (timeAgg === 'yearly') {
+        return dateStr.substring(0, 4);
+    } else if (timeAgg === 'full') {
+        return 'Full Period';
+    }
+    return dateStr;
+}
+
+function getDatasetColor(index, total) {
+    const presetColors = [
+        '#0f766e', '#b45309', '#0284c7', '#7c3aed', '#db2777', 
+        '#ea580c', '#16a34a', '#e11d48', '#4f46e5', '#ca8a04'
+    ];
+    if (index < presetColors.length) {
+        return presetColors[index];
+    }
+    const hue = (index * 360 / total) % 360;
+    return `hsl(${hue}, 70%, 45%)`;
+}
+
+function getItemQtyAndUnit(item) {
+    const qty = item.quantity || 1;
+    let unit = item.std_size_unit;
+    let value = item.std_size_value;
+    
+    // Check for override
+    const override = sizeOverrides[item.description];
+    if (override) {
+        unit = override.std_size_unit;
+        value = override.std_size_value;
+    }
+    
+    const targetUnit = unit || 'count';
+    const targetVal = (value !== null && value !== undefined) ? value : 1;
+    
+    if (targetUnit === 'ml') {
+        return { qty: (qty * targetVal) / 1000.0, unit: 'L' };
+    } else if (targetUnit === 'g') {
+        return { qty: (qty * targetVal) / 1000.0, unit: 'kg' };
+    } else {
+        return { qty: qty * targetVal, unit: 'items' };
+    }
+}
+
 // Update Aggregated Selection analysis
 function updateAggregateStats() {
     const count = selectedDescriptions.size;
     document.getElementById('agg-badge').innerText = `${count} Selected`;
     
+    const selCountSpan = document.getElementById('selected-items-count');
+    if (selCountSpan) {
+        selCountSpan.innerText = `${count} selected total`;
+    }
+    
     const statsContainer = document.getElementById('agg-stats');
+    const controlsContainer = document.getElementById('agg-controls');
     const chartContainer = document.getElementById('agg-chart-container');
     const descText = document.getElementById('agg-description');
-    
     const purchasesContainer = document.getElementById('selected-purchases-container');
     
     if (count === 0) {
         statsContainer.classList.add('hidden');
+        controlsContainer.classList.add('hidden');
         chartContainer.classList.add('hidden');
         purchasesContainer.classList.add('hidden');
         descText.classList.remove('hidden');
+        
+        document.getElementById('size-overrides-section').classList.add('hidden');
+        document.getElementById('pace-charts-grid').classList.add('hidden');
+        
         if (charts.agg) charts.agg.destroy();
+        if (charts.lifespan) charts.lifespan.destroy();
+        if (charts.lifespanInterval) charts.lifespanInterval.destroy();
         return;
     }
     
     descText.classList.add('hidden');
     statsContainer.classList.remove('hidden');
+    controlsContainer.classList.remove('hidden');
     chartContainer.classList.remove('hidden');
     purchasesContainer.classList.remove('hidden');
+    
+    // Render Size Overrides widget
+    renderSizeOverridesWidget();
     
     // Gather matching items
     const matched = receiptItems.filter(it => selectedDescriptions.has(it.description));
@@ -595,6 +918,49 @@ function updateAggregateStats() {
     
     document.getElementById('agg-total-spend').innerText = `$${totalSpend.toFixed(2)}`;
     document.getElementById('agg-avg-price').innerText = `$${avgPrice.toFixed(2)}`;
+    
+    // Calculate total quantity/volume sums
+    const sums = { ml: 0, g: 0, count: 0 };
+    matched.forEach(item => {
+        const qty = item.quantity || 1;
+        
+        let unit = item.std_size_unit;
+        let value = item.std_size_value;
+        
+        // Check for override
+        const override = sizeOverrides[item.description];
+        if (override) {
+            unit = override.std_size_unit;
+            value = override.std_size_value;
+        }
+        
+        const targetUnit = unit || 'count';
+        const targetVal = (value !== null && value !== undefined) ? value : 1;
+        
+        sums[targetUnit] += qty * targetVal;
+    });
+    
+    // Find min and max date among matched items
+    const dates = matched.filter(it => it.date).map(it => new Date(it.date));
+    let totalDays = 0;
+    if (dates.length >= 2) {
+        const minDate = new Date(Math.min(...dates));
+        const maxDate = new Date(Math.max(...dates));
+        totalDays = Math.max(1, Math.round((maxDate - minDate) / (1000 * 60 * 60 * 24)));
+    }
+    
+    // Dynamic aggregation options
+    const timeAgg = document.getElementById('agg-time').value;
+    const chartType = document.getElementById('agg-type').value;
+    const groupAgg = document.getElementById('agg-group').value;
+    
+    const multiplierInput = document.getElementById('lifespan-unit-multiplier');
+    const multiplier = multiplierInput ? (parseFloat(multiplierInput.value) || 1.0) : 1.0;
+
+    // Update stat cards
+    document.getElementById('agg-total-qty').innerText = formatGroupTotal(sums);
+    document.getElementById('agg-pace').innerText = formatPace(sums, totalDays, timeAgg);
+    document.getElementById('agg-lifespan').innerText = formatLifespan(sums, totalDays, multiplier);
     
     // Render individual purchase records
     const purchasesBody = document.getElementById('purchases-table-body');
@@ -608,16 +974,18 @@ function updateAggregateStats() {
     if (sortedMatched.length === 0) {
         purchasesBody.innerHTML = `
             <tr>
-                <td colspan="7" class="px-4 py-8 text-center text-gray-400">No purchase records found for the selected items.</td>
+                <td colspan="8" class="px-4 py-8 text-center text-gray-400">No purchase records found for the selected items.</td>
             </tr>
         `;
     } else {
         sortedMatched.forEach(item => {
             const tr = document.createElement('tr');
             tr.className = 'hover:bg-gray-50';
+            const sizeStr = getItemSizeDisplay(item);
             tr.innerHTML = `
                 <td class="px-4 py-2 whitespace-nowrap text-gray-600 font-mono">${item.date || 'N/A'}</td>
                 <td class="px-4 py-2 font-medium text-gray-800">${item.description}</td>
+                <td class="px-4 py-2 text-gray-600">${sizeStr}</td>
                 <td class="px-4 py-2 text-gray-600">${item.location || 'N/A'}</td>
                 <td class="px-4 py-2 text-center text-gray-700">${item.quantity || 1}</td>
                 <td class="px-4 py-2 text-center text-gray-500">${item.unit || 'each'}</td>
@@ -628,42 +996,348 @@ function updateAggregateStats() {
         });
     }
     
-    // Group spend by date to show timeline of this combined cohort
-    const dateSpends = {};
-    matched.forEach(it => {
-        if (it.date) {
-            dateSpends[it.date] = (dateSpends[it.date] || 0) + it.price;
-        }
-    });
-    
-    // Sort dates
-    const sortedDates = Object.keys(dateSpends).sort();
+    // Group and aggregate for chart
+    const metric = document.getElementById('agg-metric').value;
+    const timeKeysSet = new Set();
+    let datasets = [];
+    let sortedTimeKeys = [];
+
+    if (metric === 'both') {
+        const nestedData = {
+            'Group Spend ($)': {},
+            'Group Vol (L)': {},
+            'Group Weight (kg)': {},
+            'Group Count': {}
+        };
+        
+        let hasVol = false;
+        let hasWeight = false;
+        let hasCount = false;
+        
+        matched.forEach(item => {
+            const timeKey = getTimeKey(item.date, timeAgg);
+            timeKeysSet.add(timeKey);
+            
+            // Spend
+            nestedData['Group Spend ($)'][timeKey] = (nestedData['Group Spend ($)'][timeKey] || 0) + item.price;
+            
+            // Qty
+            const qtyInfo = getItemQtyAndUnit(item);
+            if (qtyInfo.unit === 'L') {
+                nestedData['Group Vol (L)'][timeKey] = (nestedData['Group Vol (L)'][timeKey] || 0) + qtyInfo.qty;
+                hasVol = true;
+            } else if (qtyInfo.unit === 'kg') {
+                nestedData['Group Weight (kg)'][timeKey] = (nestedData['Group Weight (kg)'][timeKey] || 0) + qtyInfo.qty;
+                hasWeight = true;
+            } else {
+                nestedData['Group Count'][timeKey] = (nestedData['Group Count'][timeKey] || 0) + qtyInfo.qty;
+                hasCount = true;
+            }
+        });
+        
+        sortedTimeKeys = Array.from(timeKeysSet).sort();
+        
+        // Always add Group Spend ($) dataset
+        const spendData = sortedTimeKeys.map(timeKey => nestedData['Group Spend ($)'][timeKey] || 0);
+        datasets.push({
+            label: 'Group Spend ($)',
+            data: spendData,
+            borderColor: '#0d9488', // Teal
+            backgroundColor: chartType === 'bar' ? '#0d9488' : '#0d948833',
+            borderWidth: 2,
+            fill: chartType === 'line' ? false : true,
+            tension: 0.15,
+            borderRadius: chartType === 'bar' ? 4 : 0,
+            yAxisID: 'y'
+        });
+        
+        // Add Qty datasets if present
+        const qtyConfigs = [
+            { key: 'Group Vol (L)', label: 'Group Vol (L)', color: '#3b82f6', active: hasVol }, // Blue
+            { key: 'Group Weight (kg)', label: 'Group Weight (kg)', color: '#f59e0b', active: hasWeight }, // Amber
+            { key: 'Group Count', label: 'Group Count', color: '#10b981', active: hasCount } // Emerald
+        ];
+        
+        qtyConfigs.forEach(cfg => {
+            if (cfg.active) {
+                const data = sortedTimeKeys.map(timeKey => nestedData[cfg.key][timeKey] || 0);
+                datasets.push({
+                    label: cfg.label,
+                    data: data,
+                    borderColor: cfg.color,
+                    backgroundColor: chartType === 'bar' ? cfg.color : cfg.color + '33',
+                    borderWidth: 2,
+                    fill: chartType === 'line' ? false : true,
+                    tension: 0.15,
+                    borderRadius: chartType === 'bar' ? 4 : 0,
+                    yAxisID: 'y1'
+                });
+            }
+        });
+    } else {
+        const breakdownKeysSet = new Set();
+        const nestedData = {};
+        const breakdownUnits = {};
+        
+        matched.forEach(item => {
+            const timeKey = getTimeKey(item.date, timeAgg);
+            const breakdownKey = groupAgg === 'description' 
+                ? item.description 
+                : (item.category || 'Other / General');
+                
+            timeKeysSet.add(timeKey);
+            breakdownKeysSet.add(breakdownKey);
+            
+            if (!nestedData[breakdownKey]) {
+                nestedData[breakdownKey] = {};
+            }
+            
+            const qtyInfo = getItemQtyAndUnit(item);
+            
+            if (!breakdownUnits[breakdownKey]) {
+                breakdownUnits[breakdownKey] = new Set();
+            }
+            breakdownUnits[breakdownKey].add(qtyInfo.unit);
+            
+            if (!nestedData[breakdownKey][timeKey]) {
+                nestedData[breakdownKey][timeKey] = {
+                    spend: 0,
+                    qty: 0,
+                    purchasedQty: 0
+                };
+            }
+            
+            nestedData[breakdownKey][timeKey].spend += item.price;
+            nestedData[breakdownKey][timeKey].qty += qtyInfo.qty;
+            nestedData[breakdownKey][timeKey].purchasedQty += (item.quantity || 1);
+        });
+        
+        sortedTimeKeys = Array.from(timeKeysSet).sort();
+        
+        datasets = Array.from(breakdownKeysSet).map((breakdownKey, index) => {
+            const color = getDatasetColor(index, breakdownKeysSet.size);
+            const data = sortedTimeKeys.map(timeKey => {
+                const entry = nestedData[breakdownKey][timeKey];
+                if (!entry) return 0;
+                if (metric === 'spend') {
+                    return entry.spend;
+                } else if (metric === 'qty') {
+                    return entry.qty;
+                } else if (metric === 'unit_price') {
+                    return entry.qty > 0 ? (entry.spend / entry.qty) : 0;
+                } else if (metric === 'package_size') {
+                    return entry.purchasedQty > 0 ? (entry.qty / entry.purchasedQty) : 0;
+                }
+                return 0;
+            });
+            
+            let label = breakdownKey;
+            if (metric === 'qty' || metric === 'package_size') {
+                const unitsStr = Array.from(breakdownUnits[breakdownKey]).join(', ');
+                label = `${breakdownKey} (${unitsStr})`;
+            } else if (metric === 'unit_price') {
+                const unitsStr = Array.from(breakdownUnits[breakdownKey]).join(', ');
+                label = `${breakdownKey} ($/${unitsStr})`;
+            }
+            
+            return {
+                label: label,
+                data: data,
+                borderColor: color,
+                backgroundColor: chartType === 'bar' ? color : color + '33',
+                borderWidth: 2,
+                fill: chartType === 'line' ? false : true,
+                tension: 0.15,
+                borderRadius: chartType === 'bar' ? 4 : 0
+            };
+        });
+    }
     
     const canvas = document.getElementById('aggChart');
     if (charts.agg) charts.agg.destroy();
     
+    let scalesConfig = {};
+    if (metric === 'both') {
+        scalesConfig = {
+            x: {
+                stacked: chartType === 'bar'
+            },
+            y: {
+                stacked: chartType === 'bar',
+                beginAtZero: true,
+                position: 'left',
+                ticks: { callback: v => `$${v}` },
+                title: { display: true, text: 'Spend ($)' }
+            },
+            y1: {
+                beginAtZero: true,
+                position: 'right',
+                grid: { drawOnChartArea: false },
+                title: { display: true, text: 'Quantity / Volume' }
+            }
+        };
+    } else {
+        let yTitle = 'Quantity';
+        if (metric === 'spend') yTitle = 'Spend ($)';
+        else if (metric === 'unit_price') yTitle = 'Unit Price ($/unit)';
+        else if (metric === 'package_size') yTitle = 'Package Size';
+
+        const isStacked = (metric === 'unit_price' || metric === 'package_size') ? false : (chartType === 'bar');
+
+        scalesConfig = {
+            x: {
+                stacked: isStacked
+            },
+            y: {
+                stacked: isStacked,
+                beginAtZero: true,
+                ticks: { 
+                    callback: v => (metric === 'spend' || metric === 'unit_price') ? `$${v}` : v 
+                },
+                title: { 
+                    display: true, 
+                    text: yTitle
+                }
+            }
+        };
+    }
+
     charts.agg = new Chart(canvas, {
-        type: 'bar',
+        type: chartType,
         data: {
-            labels: sortedDates,
-            datasets: [{
-                label: 'Combined Spend ($)',
-                data: sortedDates.map(d => dateSpends[d]),
-                backgroundColor: '#0d9488',
-                borderRadius: 4
-            }]
+            labels: sortedTimeKeys,
+            datasets: datasets
         },
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    ticks: { callback: v => `$${v}` }
+            plugins: {
+                legend: {
+                    position: 'bottom',
+                    labels: { boxWidth: 12, font: { size: 10 } }
+                },
+                zoom: {
+                    pan: {
+                        enabled: true,
+                        mode: 'x'
+                    },
+                    zoom: {
+                        wheel: {
+                            enabled: true,
+                            speed: 0.01
+                        },
+                        pinch: {
+                            enabled: true
+                        },
+                        mode: 'x'
+                    }
                 }
-            }
+            },
+            scales: scalesConfig
         }
     });
+    
+    // Calculate Unit Lifespan Consumption Chart
+    // Sort matched items by date ascending
+    const sortedAsc = [...matched].sort((a, b) => new Date(a.date) - new Date(b.date));
+    
+    // 1. Determine cohort type
+    let cohortType = 'count';
+    if (sums.ml > 0) {
+        cohortType = 'ml';
+    } else if (sums.g > 0) {
+        cohortType = 'g';
+    }
+    
+    // 2. Calculate Aj (standard quantities) per unique date for items matching cohort type
+    const dateQuantities = {};
+    sortedAsc.forEach(item => {
+        if (!item.date) return;
+        const d = item.date;
+        
+        let unit = item.std_size_unit;
+        let value = item.std_size_value;
+        
+        const override = sizeOverrides[item.description];
+        if (override) {
+            unit = override.std_size_unit;
+            value = override.std_size_value;
+        }
+        
+        const itemUnit = unit || 'count';
+        const itemVal = (value !== null && value !== undefined) ? value : 1;
+        const qty = item.quantity || 1;
+        
+        // Determine if item belongs to the cohortType
+        let matchesCohort = false;
+        if (cohortType === 'ml' && itemUnit === 'ml') {
+            matchesCohort = true;
+        } else if (cohortType === 'g' && itemUnit === 'g') {
+            matchesCohort = true;
+        } else if (cohortType === 'count' && itemUnit !== 'ml' && itemUnit !== 'g') {
+            matchesCohort = true;
+        }
+        
+        if (matchesCohort) {
+            let amount = 0;
+            if (cohortType === 'ml') {
+                amount = (qty * itemVal) / 1000;
+            } else if (cohortType === 'g') {
+                amount = (qty * itemVal) / 1000;
+            } else {
+                amount = qty * itemVal;
+            }
+            dateQuantities[d] = (dateQuantities[d] || 0) + amount;
+        }
+    });
+    
+    // Filter to dates with valid quantities (and sort)
+    const sortedDates = Object.keys(dateQuantities).filter(d => dateQuantities[d] > 0).sort();
+    
+    const paceChartsGrid = document.getElementById('pace-charts-grid');
+    if (sortedDates.length < 2) {
+        paceChartsGrid.classList.add('hidden');
+        if (charts.lifespan) charts.lifespan.destroy();
+        if (charts.lifespanInterval) charts.lifespanInterval.destroy();
+    } else {
+        paceChartsGrid.classList.remove('hidden');
+        
+        const intervalValues = [];
+        const lifespanValues = [];
+        const labels = [];
+        
+        // Dynamically set #lifespan-unit-label label
+        let displayUnit = 'items';
+        if (cohortType === 'ml') displayUnit = 'L';
+        else if (cohortType === 'g') displayUnit = 'kg';
+        
+        const unitLabelElement = document.getElementById('lifespan-unit-label');
+        if (unitLabelElement) {
+            unitLabelElement.innerText = displayUnit;
+        }
+        
+        // Plot L_j = (D_j / A_j) * multiplier for all except the last date
+        for (let i = 0; i < sortedDates.length - 1; i++) {
+            const currentDateStr = sortedDates[i];
+            const nextDateStr = sortedDates[i + 1];
+            
+            const currentDate = new Date(currentDateStr);
+            const nextDate = new Date(nextDateStr);
+            
+            const diffTime = nextDate - currentDate;
+            const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
+            
+            const Aj = dateQuantities[currentDateStr];
+            const Lj = (diffDays / Aj) * multiplier;
+            
+            labels.push(currentDateStr);
+            intervalValues.push(diffDays);
+            lifespanValues.push(Lj);
+        }
+        
+        renderLifespanIntervalChart(labels, intervalValues);
+        renderLifespanChart(labels, lifespanValues, cohortType, multiplier);
+    }
 }
 
 // ==========================================
@@ -925,25 +1599,94 @@ async function pollScrapeStatus() {
     }
 }
 
-async function importLocalZip() {
-    showLoading("Extracting /tmp/ww.zip on host...");
+async function handleJsonUpload(files) {
+    console.log("handleJsonUpload called with files:", files);
     try {
-        const response = await fetch('/api/import_local_zip', { method: 'POST' });
-        const res = await response.json();
-        hideLoading();
+        if (!files || files.length === 0) {
+            console.log("No files selected.");
+            return;
+        }
         
-        if (res.error) {
-            alert(`Import failed: ${res.error}`);
+        const statusDiv = document.getElementById('upload-status');
+        if (!statusDiv) {
+            throw new Error("Could not find upload-status element in DOM.");
+        }
+        
+        statusDiv.classList.remove('hidden', 'text-red-600', 'text-teal-600');
+        statusDiv.classList.add('text-gray-500');
+        statusDiv.innerText = "Starting uploads...";
+        
+        let successCount = 0;
+        let failMessages = [];
+        
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            console.log(`Processing file ${i + 1}/${files.length}: ${file.name}, size: ${file.size} bytes`);
+            statusDiv.innerText = `Uploading and verifying ${file.name} (${i + 1}/${files.length})...`;
+            
+            try {
+                // Read file content
+                const fileContent = await new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = (e) => resolve(e.target.result);
+                    reader.onerror = (err) => reject(err);
+                    reader.readAsText(file);
+                });
+                
+                // Parse as JSON to check basic validity client-side
+                let json;
+                try {
+                    json = JSON.parse(fileContent);
+                } catch (err) {
+                    throw new Error("Invalid JSON file format.");
+                }
+                
+                console.log(`JSON parsed successfully. Sending POST request to /api/upload_json for ${file.name}...`);
+                // Send to server
+                const response = await fetch('/api/upload_json', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        filename: file.name,
+                        data: json
+                    })
+                });
+                
+                const res = await response.json();
+                console.log(`Server response for ${file.name}:`, res);
+                if (!response.ok || res.error) {
+                    throw new Error(res.error || "Server validation failed");
+                }
+                
+                successCount++;
+            } catch (err) {
+                console.error(`Error uploading ${file.name}:`, err);
+                failMessages.push(`${file.name}: ${err.message}`);
+            }
+        }
+        
+        // Complete
+        if (failMessages.length === 0) {
+            statusDiv.className = "text-2xs text-teal-600 font-semibold mt-1";
+            statusDiv.innerText = `Successfully uploaded and verified ${successCount} files!`;
+            alert(`Successfully imported ${successCount} export files!`);
         } else {
-            alert(`Successfully imported ${res.files_imported.length} raw files from /tmp/ww.zip!`);
-            // Refresh file list
+            statusDiv.className = "text-2xs text-red-600 font-semibold mt-1";
+            statusDiv.innerText = `Failed to upload some files. Check console.`;
+            alert(`Import completed with errors:\n\nSuccessfully imported: ${successCount} files\nFailed:\n- ${failMessages.join('\n- ')}`);
+        }
+        
+        // Refresh files list
+        try {
             const stRes = await fetch('/api/status');
             const status = await stRes.json();
             updateFilesList(status.raw_files);
+        } catch (e) {
+            console.error("Error refreshing file status after upload:", e);
         }
-    } catch (e) {
-        hideLoading();
-        alert("Zip import failed: network error.");
+    } catch (globalErr) {
+        console.error("Global error in handleJsonUpload:", globalErr);
+        alert("Global upload error: " + globalErr.message + "\nStack: " + globalErr.stack);
     }
 }
 
@@ -965,4 +1708,348 @@ async function parseRawFiles() {
         hideLoading();
         alert("Parsing failed: network error.");
     }
+}
+
+// ==========================================
+// 5. CONSUMPTION ANALYSIS HELPERS
+// ==========================================
+
+function parseSizeString(str) {
+    if (!str) return null;
+    const match = str.trim().match(/^([0-9]+(?:\.[0-9]+)?)\s*(l|ml|kg|g|count|pk|pcs|each)$/i);
+    if (!match) return null;
+    
+    const value = parseFloat(match[1]);
+    const unit = match[2].toLowerCase();
+    
+    let std_unit = unit;
+    let std_value = value;
+    
+    if (unit === 'l') {
+        std_unit = 'ml';
+        std_value = value * 1000;
+    } else if (unit === 'kg') {
+        std_unit = 'g';
+        std_value = value * 1000;
+    } else if (unit === 'pk' || unit === 'pcs' || unit === 'each') {
+        std_unit = 'count';
+    }
+    
+    return {
+        size_value: value,
+        size_unit: unit,
+        std_size_value: std_value,
+        std_size_unit: std_unit,
+        raw_text: str.trim()
+    };
+}
+
+function getDefaultSizeStr(desc) {
+    const item = receiptItems.find(it => it.description === desc && it.size_value !== null);
+    if (item && item.size_value && item.size_unit) {
+        return `${item.size_value} ${item.size_unit}`;
+    }
+    return '';
+}
+
+function handleSizeOverrideChange(desc, value) {
+    if (!value.trim()) {
+        delete sizeOverrides[desc];
+        updateAggregateStats();
+        return;
+    }
+    
+    const parsed = parseSizeString(value);
+    if (parsed) {
+        sizeOverrides[desc] = parsed;
+        updateAggregateStats();
+    } else {
+        alert(`Invalid size format: "${value}". Please use format like "3 L", "500 g", "1.5 kg", "12 count", "10 pk".`);
+        const override = sizeOverrides[desc];
+        const input = document.getElementById(`size-override-input-${btoa(encodeURIComponent(desc))}`);
+        if (input) {
+            input.value = override ? override.raw_text : getDefaultSizeStr(desc);
+        }
+    }
+}
+
+function getItemSizeDisplay(item) {
+    const override = sizeOverrides[item.description];
+    if (override) {
+        return override.raw_text;
+    }
+    if (item.size_value !== null && item.size_value !== undefined && item.size_unit) {
+        return `${item.size_value} ${item.size_unit}`;
+    }
+    return '-';
+}
+
+function renderSizeOverridesWidget() {
+    const listContainer = document.getElementById('size-overrides-list');
+    const sectionContainer = document.getElementById('size-overrides-section');
+    
+    if (selectedDescriptions.size === 0) {
+        sectionContainer.classList.add('hidden');
+        renderedOverrideDescriptions.clear();
+        listContainer.innerHTML = '';
+        return;
+    }
+    
+    sectionContainer.classList.remove('hidden');
+    
+    let setsEqual = selectedDescriptions.size === renderedOverrideDescriptions.size;
+    if (setsEqual) {
+        for (let desc of selectedDescriptions) {
+            if (!renderedOverrideDescriptions.has(desc)) {
+                setsEqual = false;
+                break;
+            }
+        }
+    }
+    
+    if (setsEqual) {
+        for (let desc of selectedDescriptions) {
+            const input = document.getElementById(`size-override-input-${btoa(encodeURIComponent(desc))}`);
+            if (input) {
+                const override = sizeOverrides[desc];
+                const currentVal = override ? override.raw_text : getDefaultSizeStr(desc);
+                if (input.value !== currentVal) {
+                    input.value = currentVal;
+                }
+            }
+        }
+        return;
+    }
+    
+    listContainer.innerHTML = '';
+    renderedOverrideDescriptions = new Set(selectedDescriptions);
+    
+    for (let desc of selectedDescriptions) {
+        const override = sizeOverrides[desc];
+        const currentVal = override ? override.raw_text : getDefaultSizeStr(desc);
+        
+        const div = document.createElement('div');
+        div.className = 'flex items-center justify-between space-x-2';
+        
+        const label = document.createElement('span');
+        label.className = 'text-gray-700 font-medium truncate flex-grow';
+        label.title = desc;
+        label.innerText = desc;
+        
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.id = `size-override-input-${btoa(encodeURIComponent(desc))}`;
+        input.placeholder = 'e.g. 1 L, 500 g';
+        input.value = currentVal;
+        input.className = 'w-24 px-1.5 py-0.5 border border-gray-300 rounded text-right focus:ring-teal-500 focus:border-teal-500';
+        input.onchange = (e) => handleSizeOverrideChange(desc, e.target.value);
+        
+        div.appendChild(label);
+        div.appendChild(input);
+        listContainer.appendChild(div);
+    }
+}
+
+function formatGroupTotal(sums) {
+    const parts = [];
+    if (sums.ml > 0) {
+        if (sums.ml >= 1000) {
+            parts.push(`${(sums.ml / 1000).toFixed(1)} L`);
+        } else {
+            parts.push(`${sums.ml.toFixed(0)} ml`);
+        }
+    }
+    if (sums.g > 0) {
+        if (sums.g >= 1000) {
+            parts.push(`${(sums.g / 1000).toFixed(1)} kg`);
+        } else {
+            parts.push(`${sums.g.toFixed(0)} g`);
+        }
+    }
+    if (sums.count > 0) {
+        parts.push(`${Math.round(sums.count)} count`);
+    }
+    return parts.length > 0 ? parts.join(' + ') : '0';
+}
+
+function formatPace(sums, totalDays, timeAgg) {
+    if (totalDays <= 0) return 'N/A';
+    
+    let divisor = 7;
+    let timeLabel = 'week';
+    if (timeAgg === 'monthly') {
+        divisor = 30.4375;
+        timeLabel = 'month';
+    } else if (timeAgg === 'yearly') {
+        divisor = 365.25;
+        timeLabel = 'year';
+    }
+    
+    const periods = totalDays / divisor;
+    
+    const parts = [];
+    if (sums.ml > 0) {
+        const rate = sums.ml / periods;
+        if (rate >= 1000) {
+            parts.push(`${(rate / 1000).toFixed(1)} L / ${timeLabel}`);
+        } else {
+            parts.push(`${rate.toFixed(0)} ml / ${timeLabel}`);
+        }
+    }
+    if (sums.g > 0) {
+        const rate = sums.g / periods;
+        if (rate >= 1000) {
+            parts.push(`${(rate / 1000).toFixed(1)} kg / ${timeLabel}`);
+        } else {
+            parts.push(`${rate.toFixed(0)} g / ${timeLabel}`);
+        }
+    }
+    if (sums.count > 0) {
+        const rate = sums.count / periods;
+        parts.push(`${rate.toFixed(1)} count / ${timeLabel}`);
+    }
+    
+    return parts.length > 0 ? parts.join(' + ') : '0';
+}
+
+function formatLifespan(sums, totalDays, multiplier = 1.0) {
+    if (totalDays <= 0) return 'N/A';
+    
+    const parts = [];
+    if (sums.ml > 0) {
+        const daysPerUnit = (totalDays / (sums.ml / 1000)) * multiplier;
+        const displayUnit = multiplier === 1 ? '1 L' : `${multiplier} L`;
+        parts.push(`${displayUnit} lasts ${daysPerUnit.toFixed(1)} days`);
+    }
+    if (sums.g > 0) {
+        const daysPerUnit = (totalDays / (sums.g / 1000)) * multiplier;
+        const displayUnit = multiplier === 1 ? '1 kg' : `${multiplier} kg`;
+        parts.push(`${displayUnit} lasts ${daysPerUnit.toFixed(1)} days`);
+    }
+    if (sums.count > 0) {
+        const daysPerUnit = (totalDays / sums.count) * multiplier;
+        const displayUnit = multiplier === 1 ? '1 item' : `${multiplier} items`;
+        parts.push(`${displayUnit} lasts ${daysPerUnit.toFixed(1)} days`);
+    }
+    
+    return parts.length > 0 ? parts.join(', ') : '-';
+}
+
+function renderLifespanChart(labels, data, cohortType, multiplier = 1.0) {
+    const canvas = document.getElementById('lifespanChart');
+    if (charts.lifespan) charts.lifespan.destroy();
+    
+    let unitLabel = multiplier === 1 ? '1 item' : `${multiplier} items`;
+    if (cohortType === 'ml') {
+        unitLabel = multiplier === 1 ? '1 L' : `${multiplier} L`;
+    } else if (cohortType === 'g') {
+        unitLabel = multiplier === 1 ? '1 kg' : `${multiplier} kg`;
+    }
+    
+    const labelText = `Days ${unitLabel} lasts`;
+    
+    charts.lifespan = new Chart(canvas, {
+        type: 'line',
+        data: {
+            labels: labels,
+            datasets: [{
+                label: labelText,
+                data: data,
+                borderColor: '#0284c7',
+                backgroundColor: 'rgba(2, 132, 199, 0.1)',
+                borderWidth: 2,
+                fill: true,
+                tension: 0.15,
+                pointRadius: 4
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                title: {
+                    display: true,
+                    text: labelText,
+                    font: { size: 12, weight: 'bold' }
+                },
+                zoom: {
+                    pan: {
+                        enabled: true,
+                        mode: 'x'
+                    },
+                    zoom: {
+                        wheel: {
+                            enabled: true,
+                            speed: 0.01
+                        },
+                        pinch: {
+                            enabled: true
+                        },
+                        mode: 'x'
+                    }
+                }
+            },
+            scales: {
+                y: {
+                    beginAtZero: true,
+                    title: { display: true, text: labelText }
+                }
+            }
+        }
+    });
+}
+
+function renderLifespanIntervalChart(labels, data) {
+    const canvas = document.getElementById('lifespanIntervalChart');
+    if (charts.lifespanInterval) charts.lifespanInterval.destroy();
+    
+    charts.lifespanInterval = new Chart(canvas, {
+        type: 'line',
+        data: {
+            labels: labels,
+            datasets: [{
+                label: 'Days Between Purchases',
+                data: data,
+                borderColor: '#b45309',
+                backgroundColor: 'rgba(180, 83, 9, 0.1)',
+                borderWidth: 2,
+                fill: true,
+                tension: 0.15,
+                pointRadius: 4
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                title: {
+                    display: true,
+                    text: 'Days Between Purchases',
+                    font: { size: 12, weight: 'bold' }
+                },
+                zoom: {
+                    pan: {
+                        enabled: true,
+                        mode: 'x'
+                    },
+                    zoom: {
+                        wheel: {
+                            enabled: true,
+                            speed: 0.01
+                        },
+                        pinch: {
+                            enabled: true
+                        },
+                        mode: 'x'
+                    }
+                }
+            },
+            scales: {
+                y: {
+                    beginAtZero: true,
+                    title: { display: true, text: 'Days' }
+                }
+            }
+        }
+    });
 }

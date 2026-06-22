@@ -35,12 +35,12 @@ A lightweight, zero-dependency static web application designed to run on `localh
 
 ## Getting Data
 
-### Option A: Import Existing Archive (Recommended First Step)
+### Option A: Import Existing JSON Exports (Recommended First Step)
 
-If you have `/tmp/ww.zip` on your machine containing previously scraped receipt JSON logs:
+If you have previously scraped or saved receipt JSON logs:
 1. Open the app at `http://localhost:8000`.
 2. Click the **Data & Scraper** tab.
-3. Under *Local Directory Manager*, click **Import Archive** to extract the receipts to your local data folder.
+3. Under *Local Directory Manager*, click **Upload .json files** under *Import existing exports* to upload and verify the exports.
 4. Click **Parse & Standardise** to convert the raw logs into standardised data (`processed.json`).
 5. Return to the **Dashboard** tab to view your stats!
 

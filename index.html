@@ -8,6 +8,10 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Hammer.js for zoom/pan gestures -->
+    <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8"></script>
+    <!-- Chart.js Zoom Plugin -->
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1"></script>
     <link rel="stylesheet" href="styles.css">
 </head>
 <body class="bg-gray-50 text-gray-800 font-sans min-h-screen">
@@ -82,7 +86,10 @@
             <!-- Spend Chart -->
             <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100">
                 <div class="flex justify-between items-center mb-4">
-                    <h2 class="text-lg font-bold text-gray-800">Spend History over Time</h2>
+                    <div class="flex items-center space-x-3">
+                        <h2 class="text-lg font-bold text-gray-800">Spend History over Time</h2>
+                        <button onclick="resetSpendChartZoom()" class="text-xs bg-teal-50 hover:bg-teal-100 text-teal-700 font-semibold px-2 py-1 rounded border border-teal-200">Reset Zoom</button>
+                    </div>
                     <div class="flex space-x-2">
                         <button onclick="updateSpendChartTimeframe('week')" id="tf-week" class="px-3 py-1 text-xs rounded bg-gray-100 text-gray-600 hover:bg-gray-200 font-medium">Weekly</button>
                         <button onclick="updateSpendChartTimeframe('month')" id="tf-month" class="px-3 py-1 text-xs rounded bg-teal-100 text-teal-700 hover:bg-teal-200 font-medium">Monthly</button>
@@ -105,7 +112,10 @@
 
                 <!-- Regular Purchases / Top Items -->
                 <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 flex flex-col">
-                    <h2 class="text-lg font-bold text-gray-800 mb-4">My Regulars (Most Frequent Purchases)</h2>
+                    <div class="flex items-center justify-between mb-3">
+                        <h2 class="text-lg font-bold text-gray-800">My Regulars (Most Frequent Purchases)</h2>
+                    </div>
+
                     <div class="overflow-x-auto flex-grow">
                         <table class="min-w-full divide-y divide-gray-200">
                             <thead class="bg-gray-50">
@@ -141,15 +151,23 @@
                     </div>
 
                     <!-- Search Controls -->
-                    <div id="search-controls" class="flex justify-between items-center text-xs text-gray-500 pt-2 hidden">
-                        <div>
-                            Found <span id="search-results-count" class="font-bold text-teal-700">0</span> unique descriptions
+                    <div id="search-controls" class="flex justify-between items-center text-xs text-gray-500 pt-2">
+                        <div class="flex items-center space-x-4">
+                            <div>
+                                Found <span id="search-results-count" class="font-bold text-teal-700">0</span> unique items | <span id="selected-items-count" class="font-bold text-amber-700">0 selected total</span>
+                            </div>
+                            <label class="flex items-center space-x-1.5 cursor-pointer text-gray-600 hover:text-gray-800 font-medium">
+                                <input type="checkbox" id="only-show-selected-checkbox" onchange="toggleOnlyShowSelected(this.checked)" class="rounded text-teal-600 focus:ring-teal-500 h-3.5 w-3.5" />
+                                <span>Only show selected</span>
+                            </label>
                         </div>
                         <div class="space-x-3">
                             <button onclick="selectAllSearch(true)" class="text-teal-600 hover:underline font-medium">Select All</button>
                             <button onclick="selectAllSearch(false)" class="text-teal-600 hover:underline font-medium">Clear Selection</button>
                         </div>
                     </div>
+
+                    <div id="search-category-filters" class="flex flex-wrap gap-1.5 mb-2 hidden text-2xs"></div>
 
                     <!-- Table container -->
                     <div class="overflow-x-auto border border-gray-200 rounded-lg flex-grow max-h-[500px]">
@@ -173,40 +191,124 @@
                     </div>
                 </div>
 
-                <!-- Right: Chart and Aggregate Panel -->
+
+                <!-- Right: Chart Panel -->
                 <div class="space-y-6">
                     <!-- Single Item Panel -->
                     <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100">
                         <h3 class="text-md font-bold text-gray-800 mb-2">Item Trend</h3>
                         <p id="single-item-title" class="text-xs text-gray-500 italic mb-4">Click any row description in the table to display its price over time.</p>
                         
-                        <div id="single-item-chart-container" class="relative h-64 w-full hidden">
+                        <div id="single-item-chart-container" class="relative h-96 w-full hidden">
                             <canvas id="singleItemChart"></canvas>
                         </div>
                     </div>
+                </div>
+            </div>
 
-                    <!-- Selected Aggregated Panel -->
-                    <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 flex flex-col">
-                        <div class="flex justify-between items-center mb-4">
-                            <h3 class="text-md font-bold text-gray-800">Aggregated Group Analysis</h3>
-                            <span id="agg-badge" class="px-2 py-0.5 text-xs rounded bg-teal-100 text-teal-800 font-bold">0 Selected</span>
-                        </div>
-                        <p id="agg-description" class="text-xs text-gray-500 mb-4">Check multiple items to analyze aggregate spend and consumption patterns for a group (e.g. all milk types).</p>
-                        
-                        <div id="agg-stats" class="grid grid-cols-2 gap-4 text-xs mb-4 hidden">
-                            <div class="bg-gray-50 p-2 rounded">
-                                <span class="block text-gray-400">Total Group Spend</span>
-                                <span id="agg-total-spend" class="text-base font-bold text-teal-700">$0.00</span>
-                            </div>
-                            <div class="bg-gray-50 p-2 rounded">
-                                <span class="block text-gray-400">Average Unit Price</span>
-                                <span id="agg-avg-price" class="text-base font-bold text-gray-700">$0.00</span>
-                            </div>
-                        </div>
+            <!-- Selected Aggregated Panel (moved out of grid to span full-width) -->
+            <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 flex flex-col">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-md font-bold text-gray-800">Aggregated Group Analysis</h3>
+                    <span id="agg-badge" class="px-2 py-0.5 text-xs rounded bg-teal-100 text-teal-800 font-bold">0 Selected</span>
+                </div>
+                <p id="agg-description" class="text-xs text-gray-500 mb-4">Check multiple items to analyze aggregate spend and consumption patterns for a group (e.g. all milk types).</p>
+                
+                <div id="agg-stats" class="grid grid-cols-2 md:grid-cols-5 gap-4 text-xs mb-4 hidden">
+                    <div class="bg-gray-50 p-2 rounded">
+                        <span class="block text-gray-400">Total Group Spend</span>
+                        <span id="agg-total-spend" class="text-base font-bold text-teal-700">$0.00</span>
+                    </div>
+                    <div class="bg-gray-50 p-2 rounded">
+                        <span class="block text-gray-400">Average Unit Price</span>
+                        <span id="agg-avg-price" class="text-base font-bold text-gray-700">$0.00</span>
+                    </div>
+                    <div class="bg-gray-50 p-2 rounded">
+                        <span class="block text-gray-400">Total Qty/Vol</span>
+                        <span id="agg-total-qty" class="text-base font-bold text-gray-700">-</span>
+                    </div>
+                    <div class="bg-gray-50 p-2 rounded">
+                        <span class="block text-gray-400">Avg Pace</span>
+                        <span id="agg-pace" class="text-base font-bold text-gray-700">-</span>
+                    </div>
+                    <div class="bg-gray-50 p-2 rounded">
+                        <span class="block text-gray-400">Unit Lifespan</span>
+                        <span id="agg-lifespan" class="text-base font-bold text-gray-700">-</span>
+                    </div>
+                </div>
 
-                        <div id="agg-chart-container" class="relative h-64 w-full hidden">
-                            <canvas id="aggChart"></canvas>
+                <!-- Configure Item Sizes Widget -->
+                <div id="size-overrides-section" class="bg-gray-50 p-3 rounded-lg mb-4 hidden text-xs">
+                    <h4 class="font-semibold text-gray-700 mb-2">Configure Item Sizes</h4>
+                    <div id="size-overrides-list" class="space-y-2 max-h-40 overflow-y-auto"></div>
+                </div>
+
+                <!-- Select dropdown controls for aggregation -->
+                <div id="agg-controls" class="grid grid-cols-4 gap-2 mb-4 hidden">
+                    <div>
+                        <label for="agg-time" class="block text-3xs font-semibold text-gray-500 uppercase">Time Agg</label>
+                        <select id="agg-time" onchange="updateAggregateStats()" class="mt-1 block w-full rounded border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-2xs py-1 px-1 border">
+                            <option value="individual">Individual</option>
+                            <option value="weekly" selected>Weekly</option>
+                            <option value="monthly">Monthly</option>
+                            <option value="yearly">Yearly</option>
+                            <option value="full">Full Time Window</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="agg-type" class="block text-3xs font-semibold text-gray-500 uppercase">Chart Type</label>
+                        <select id="agg-type" onchange="updateAggregateStats()" class="mt-1 block w-full rounded border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-2xs py-1 px-1 border">
+                            <option value="bar" selected>Bar</option>
+                            <option value="line">Line</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="agg-group" class="block text-3xs font-semibold text-gray-500 uppercase">Breakdown</label>
+                        <select id="agg-group" onchange="updateAggregateStats()" class="mt-1 block w-full rounded border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-2xs py-1 px-1 border">
+                            <option value="description" selected>Description</option>
+                            <option value="department">Department</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="agg-metric" class="block text-3xs font-semibold text-gray-500 uppercase">Metric</label>
+                        <select id="agg-metric" onchange="updateAggregateStats()" class="mt-1 block w-full rounded border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-2xs py-1 px-1 border">
+                            <option value="spend" selected>Spend ($)</option>
+                            <option value="qty">Quantity</option>
+                            <option value="both">Both (Spend & Qty)</option>
+                            <option value="unit_price">Unit Price ($/unit)</option>
+                            <option value="package_size">Package Size</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div id="agg-chart-container" class="relative h-96 w-full hidden">
+                    <canvas id="aggChart"></canvas>
+                </div>
+
+                <!-- Pace Charts Side-by-Side Grid -->
+                <div id="pace-charts-grid" class="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6 hidden">
+                    <!-- Left: Days Between Purchases Chart -->
+                    <div class="bg-white p-4 rounded-lg border border-gray-100 relative h-96 flex flex-col">
+                        <span class="block text-2xs font-bold text-gray-500 uppercase tracking-wider mb-2">Days Between Purchases</span>
+                        <div class="relative flex-grow h-80">
+                            <canvas id="lifespanIntervalChart"></canvas>
                         </div>
+                    </div>
+                    <!-- Right: Unit Lifespan Chart -->
+                    <div class="bg-white p-4 rounded-lg border border-gray-100 relative h-96 flex flex-col">
+                        <div class="flex justify-between items-center mb-2">
+                            <span class="block text-2xs font-bold text-gray-500 uppercase tracking-wider">Unit Lifespan Pace</span>
+                            <div class="flex items-center space-x-1 text-2xs text-gray-600">
+                                <span>Show days</span>
+                                <input type="number" id="lifespan-unit-multiplier" value="1.0" min="0.1" step="0.1" onchange="updateAggregateStats()" class="w-12 px-1.5 py-0.5 border border-gray-300 rounded text-center font-bold focus:ring-teal-500 focus:ring-teal-500" />
+                                <span id="lifespan-unit-label" class="font-bold">L</span>
+                                <span>lasts</span>
+                            </div>
+                        </div>
+                        <div class="relative flex-grow h-80">
+                            <canvas id="lifespanChart"></canvas>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -223,6 +325,7 @@
                             <tr>
                                 <th class="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase">Date</th>
                                 <th class="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase">Item Description</th>
+                                <th class="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase">Size</th>
                                 <th class="px-4 py-2.5 text-left text-xs font-semibold text-gray-500 uppercase">Location</th>
                                 <th class="px-4 py-2.5 text-center text-xs font-semibold text-gray-500 uppercase">Quantity</th>
                                 <th class="px-4 py-2.5 text-center text-xs font-semibold text-gray-500 uppercase">Unit</th>
@@ -232,7 +335,7 @@
                         </thead>
                         <tbody id="purchases-table-body" class="divide-y divide-gray-200 text-sm">
                             <tr>
-                                <td colspan="7" class="px-4 py-8 text-center text-gray-400">Select items to display individual purchase records.</td>
+                                <td colspan="8" class="px-4 py-8 text-center text-gray-400">Select items to display individual purchase records.</td>
                             </tr>
                         </tbody>
                     </table>
@@ -302,13 +405,13 @@
                         
                         <div class="space-y-4">
                             <div>
-                                <label for="client-id" class="block text-xs font-bold text-gray-600 uppercase">Everyday Rewards Client ID</label>
-                                <input type="text" id="client-id" placeholder="Enter Client ID" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-sm p-2 border font-mono">
-                            </div>
-                            <div>
-                                <label for="access-token" class="block text-xs font-bold text-gray-600 uppercase">Everyday Rewards Authorization Header / Access Token</label>
+                                <label for="access-token" class="block text-xs font-bold text-gray-600 uppercase">Authorization</label>
                                 <input type="text" id="access-token" placeholder="Bearer eyJhbGciOiJ..." class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-sm p-2 border font-mono">
                                 <span class="text-3xs text-gray-400 mt-1 block">Paste either the full 'Authorization' header value (including "Bearer") or just the token. The script handles both.</span>
+                            </div>
+                            <div>
+                                <label for="client-id" class="block text-xs font-bold text-gray-600 uppercase">Client_id</label>
+                                <input type="text" id="client-id" placeholder="Enter Client ID" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-teal-500 focus:ring-teal-500 text-sm p-2 border font-mono">
                             </div>
 
                             <!-- Action button -->
@@ -340,12 +443,16 @@
                         </h3>
                         <ol class="list-decimal list-inside space-y-2 text-sm text-teal-800">
                             <li>Open Google Chrome or Firefox and log in to <a href="https://www.everyday.com.au/index.html#/my-activity" target="_blank" class="underline hover:text-teal-900 font-bold">Everyday Activity Portal</a>.</li>
-                            <li>Press <kbd class="px-1.5 py-0.5 bg-white border border-teal-300 rounded text-xs shadow-sm font-semibold">Ctrl + Shift + I</kbd> (Windows/Linux) or <kbd class="px-1.5 py-0.5 bg-white border border-teal-300 rounded text-xs shadow-sm font-semibold">Cmd + Opt + I</kbd> (Mac) to open the browser's developer tools.</li>
-                            <li>Select the <strong>Console</strong> tab, type <code class="bg-teal-100 px-1 py-0.5 rounded font-mono text-xs text-teal-900 font-bold">defaultClientId</code> and hit Enter. Copy that string for the Client ID field (usually matches the prefilled default).</li>
-                            <li>Select the <strong>Network</strong> tab, then search forgraphql in the filter. Click on any graphql post request.</li>
-                            <li>Under **Headers**, scroll down to find the **Request Headers** section and copy the full **authorization** header value (which starts with <code class="bg-teal-100 px-1 py-0.5 rounded font-mono text-xs text-teal-900 font-bold">Bearer ...</code>).</li>
-                            <li>Paste the copied authorization header value into the Access Token field above. Note: this token expires every 30 minutes!</li>
+                            <li>Press <kbd class="px-1.5 py-0.5 bg-white border border-teal-300 rounded text-xs shadow-sm font-semibold">Ctrl + Shift + I</kbd> (Windows/Linux) or <kbd class="px-1.5 py-0.5 bg-white border border-teal-300 rounded text-xs shadow-sm font-semibold">Cmd + Opt + I</kbd> (Mac) to open the browser's developer tools and select the <strong>Network</strong> tab.</li>
+                            <li>In the filter box, type <code class="bg-teal-100 px-1 py-0.5 rounded font-mono text-xs text-teal-900 font-bold">graphql</code>. Refresh the page if needed to trigger network requests.</li>
+                            <li>Click on any matching <code class="bg-teal-100 px-1 py-0.5 rounded font-mono text-xs text-teal-900 font-bold">graphql</code> post request. Under the **Headers** tab, scroll down to the **Request Headers** section.</li>
+                            <li>Copy the full **authorization** header value (starts with <code class="bg-teal-100 px-1 py-0.5 rounded font-mono text-xs text-teal-900 font-bold">Bearer ...</code>) and paste it into the **Authorization** input.</li>
+                            <li>Copy the **client_id** header value and paste it into the **Client_id** input. Note: the authorization token expires every 30 minutes!</li>
                         </ol>
+                        <div class="mt-4">
+                            <span class="block text-xs font-bold text-teal-900 mb-1">Developer Tools Reference:</span>
+                            <img src="ref.png" alt="Developer Tools Network Tab" class="border border-teal-200 rounded-lg max-w-full h-auto" />
+                        </div>
                     </div>
                 </div>
 
@@ -355,11 +462,16 @@
                         <h2 class="text-lg font-bold text-gray-800 mb-4">Local Directory Manager</h2>
                         
                         <div class="space-y-4">
-                            <!-- Import Zip -->
+                            <!-- Import/Upload JSON Files -->
                             <div class="p-4 bg-gray-50 border border-gray-200 rounded-lg space-y-2">
-                                <h3 class="text-sm font-bold text-gray-700">Import /tmp/ww.zip</h3>
-                                <p class="text-2xs text-gray-500">Unpack the existing archived receipt data directly on the host machine.</p>
-                                <button onclick="importLocalZip()" class="w-full py-2 bg-gray-700 hover:bg-gray-800 text-white font-semibold rounded text-xs transition duration-150">Import Archive</button>
+                                <h3 class="text-sm font-bold text-gray-700">Import existing exports</h3>
+                                <p class="text-2xs text-gray-500">Upload one or more receipt export .json files to verify and save them.</p>
+                                <label for="upload-json-input" class="w-full py-2 bg-gray-700 hover:bg-gray-800 text-white font-semibold rounded text-xs transition duration-150 flex items-center justify-center space-x-2 cursor-pointer">
+                                    <svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
+                                    <span>Upload .json files</span>
+                                </label>
+                                <input type="file" id="upload-json-input" accept=".json" multiple class="sr-only" onchange="handleJsonUpload(this.files)" />
+                                <div id="upload-status" class="text-2xs text-gray-500 hidden mt-1 italic"></div>
                             </div>
 
                             <!-- Parse raw files -->
@@ -385,6 +497,6 @@
     </main>
 
     <!-- JS script -->
-    <script src="app.js"></script>
+    <script src="app.js?v=3"></script>
 </body>
 </html>

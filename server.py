@@ -10,8 +10,9 @@ import urllib.parse
 import traceback
 import datetime
 from pathlib import Path
+from size_extractor import SizeExtractor
 
-PORT = 8000
+PORT = 8005
 DATA_DIR = Path("data")
 RAW_DIR = DATA_DIR / "raw"
 
@@ -32,7 +33,7 @@ date_in_store_re = re.compile(r'\b(\d{2})/(\d{2})/(\d{4})\b')
 def clean_amount(val):
     if not val:
         return 0.0
-    val = val.replace('$', '').replace('-', '').strip()
+    val = val.replace('$', '').strip()
     try:
         return float(val)
     except ValueError:
@@ -44,6 +45,33 @@ def clean_desc(desc):
     desc = re.sub(r'^[\*\#\^\s]+', '', desc)
     desc = re.sub(r'^\(Sub\)\s*', '', desc, flags=re.IGNORECASE)
     return desc.strip()
+
+def get_clean_item_key(desc):
+    if not desc:
+        return ""
+    desc = desc.lower()
+    desc = re.sub(r'^(qty\s+\d+\s+x\s+)?\s*[\*\#\^\(]\s*', '', desc)
+    desc = re.sub(r'\b(pdm|each|pack|ww|essential|essentials|select|brand|offer|promo)\b', '', desc)
+    desc = re.sub(r'\b\d+(\.\d+)?\s*(g|kg|l|ml|oz|pts|cm|mm|m)\b', '', desc)
+    desc = re.sub(r'\b\d+\s*(pack|pk|x\s*\d+\w*|items?)\b', '', desc)
+    desc = re.sub(r'\s+', ' ', desc).strip()
+    return desc
+
+keyword_rules = [
+    ("fruit|veg|banana|cucumber|apple|lettuce|carrot|tomato|onion|potato|lemon|lime|pear|orange|berr|strawberry|blueberr|raspberr|blackberr|avocado|capsicum|celery|garlic|mushroom|spinach|silverbeet|zucchini|beans|bean|broccoli|broccolini|ginger|pumpkin|herbs|coriander|mint|basil|parsley|chilli|chillies|potatoes|apples|bananas|peach|peaches|nectarine|plum|mandarin|grape|melon|watermelon|mango|corn|sweetcorn|beetroot|cabbage|leek|kale|eggplant|figs", "Fruit & Vegetables"),
+    ("chicken|beef|pork|lamb|mince|sausage|steak|chops|meat|ham|bacon|salami|turkey|prosciutto|chorizo|kabana|prawns|salmon|tuna|seafood|deli", "Meat, Deli & Seafood"),
+    ("milk|cheese|butter|cream|yogurt|yoghurt|dairy|custard|paneer|curd|margerine|parmesan|cheddar|fetta|ricotta|mozzarella|haloumi|brie|camembert|eggs|egg", "Dairy"),
+    ("bread|loaf|loafs|wraps|crust|muffin|croissant|buns|bagels|crumpets|bakery|bakehouse|flatbread|pitta|pita|sourdough|tortilla", "Bakery"),
+    ("bag|bags|reusable|paperbag", "Shopping Bags"),
+    ("sodastream|cylinder|co2|gas|exchange", "Kitchen"),
+    ("dog|cat|pet|flea|ticks|chews|scoop|bird|rawhide", "Pet Care"),
+    ("shampoo|soap|paste|oral|face|skin|deodorant|tissues|paracetamol|panadol|ibuprofen|pads|liners|wash|shower|gel|floss|toothbrush|wipes|cotton|balm|lotion|sunscreen", "Health & Beauty"),
+    ("towel|towels|napkins|plates|foil|wrap|detergent|cleaner|cleaners|spray|bleach|sponge|sponges|wipes|scrub|liquid|dishwasher|tabs|household|napkin|cup|cups|plate|fork|spoon|knife", "Household"),
+    ("weet-bix|weetbix|cereal|cereals|oats|muesli|granola|porridge|nutri-grain|nutrigrain|cornflakes|coco-pops", "Breakfast Foods"),
+    ("arnotts|arnott|mcvities|mcvitie|biscuits|bisc|cookies|cookie|chips|crisps|popcorn|pretzel|pretzels|nuts|peanuts|almonds|cashews|crackers|chocolate|choc|candy|confectionery|gum|mints|snack|snacks|bars|pringles|nougat", "Biscuits & Snacks"),
+    ("juice|soda|coke|sprite|fanta|drink|drinks|water|tonic|kombucha|tea|coffee|pod|pods|cordial|gingerbeer|lemonade|beer|cider|cdr|wine|whisky|bourbon|rum|alcohol|liqueur|tequila|shiraz|sauvignon|chardonnay|pinot|champagne|prosecco|liqueur|gin|vodka|smirnoff", "Drinks"),
+    ("pasta|sauce|rice|oil|vinegar|salt|pepper|spice|spices|curry|gravy|flour|sugar|honey|jam|spread|tuna|beans|canned|soup|soups|noodles|noodle|oil|mustard|mayo|mayonnaise|tomato paste|olives|kalamata|fettuccine|spaghetti|penne|macaroni|lasagne|gnocchi", "Pantry")
+]
 
 def parse_date(date_str, is_online=False):
     if not date_str:
@@ -188,6 +216,41 @@ def scrape_worker(client_id, access_token):
         scrape_status["progress"] = "Failed"
         scrape_status["running"] = False
 
+def build_online_category_map(raw_dir):
+    category_map = {}
+    for filename in os.listdir(raw_dir):
+        if not filename.endswith('.json'):
+            continue
+        filepath = raw_dir / filename
+        with open(filepath, 'r') as f:
+            try:
+                transactions = json.load(f)
+                for t in transactions:
+                    if not t or 'ereceipt' not in t or not t['ereceipt']:
+                        continue
+                    tabs = []
+                    if 'activityDetails' in t['ereceipt'] and t['ereceipt']['activityDetails']:
+                        tabs = t['ereceipt']['activityDetails'].get('tabs', [])
+                    for tab in tabs:
+                        page = tab.get('page') or {}
+                        if 'cards' in page:
+                            for c in page['cards']:
+                                if c.get('__typename') == 'OnlineReceiptDepartmentCard':
+                                    for db in c.get('departmentBlocks', []):
+                                        category = db.get('department', {}).get('description')
+                                        if not category:
+                                            continue
+                                        for item in db.get('departmentItems', []):
+                                            desc = item.get('description', '')
+                                            if not desc:
+                                                continue
+                                            cleaned = get_clean_item_key(desc)
+                                            if cleaned:
+                                                category_map[cleaned] = category
+            except Exception as e:
+                print(f"Error building category map from {filename}: {e}")
+    return category_map
+
 # Analytical Parser logic
 def run_parsing():
     if not RAW_DIR.exists():
@@ -195,6 +258,7 @@ def run_parsing():
         
     all_items = []
     seen_transactions = set()
+    online_category_map = build_online_category_map(RAW_DIR)
     # Find all json files in data/raw
     for filename in os.listdir(RAW_DIR):
         if not filename.endswith('.json'):
@@ -228,6 +292,8 @@ def run_parsing():
                 is_online = False
                 date_str = None
                 location = (t.get('transaction') or {}).get('origin', 'Woolworths') or 'Woolworths'
+                if location == 'Woolworths' and t.get('storeName'):
+                    location = t['storeName']
                 order_or_invoice_no = None
                 transaction_details_no = None
                 
@@ -258,30 +324,38 @@ def run_parsing():
                             elif d.get('__typename') == 'ReceiptDetailsHeader':
                                 location = d.get('title', location)
                 
-                # Deduplicate transactions
-                if is_online and order_or_invoice_no:
-                    fingerprint = f"online_{order_or_invoice_no}"
-                elif not is_online and transaction_details_no:
-                    fingerprint = f"instore_{transaction_details_no}"
-                else:
-                    amt = (t.get('transaction') or {}).get('amountAsDollars') or ''
-                    fingerprint = f"fallback_{date_str}_{location}_{amt}"
-                    
-                if fingerprint in seen_transactions:
-                    continue
-                seen_transactions.add(fingerprint)
-                
                 parsed_date = parse_date(date_str, is_online)
                 if not parsed_date:
-                    # Fallback to displayDate
-                    raw_dd = t.get('displayDate') or ""
-                    parsed_date = raw_dd
-                    
+                    raw_date = t.get('date') or t.get('displayDate') or t.get('receiptDate') or t.get('transactionDate') or ""
+                    parsed_date = parse_date(raw_date, False)
+                    if not parsed_date:
+                        if t.get('transactionDate'):
+                            parsed_date = t['transactionDate'][:10]
+                        elif t.get('receiptDate'):
+                            parsed_date = t['receiptDate'][:10]
+                        else:
+                            parsed_date = raw_date
+                            
                 location = clean_desc(location)
                 if is_online:
                     location = "Online"
                 else:
                     location = re.sub(r'^\d+\s+', '', location)
+                
+                # Construct stable fingerprint (date, location, card charge amount)
+                card_amt_str = (t.get('transaction') or {}).get('amountAsDollars')
+                if card_amt_str is None:
+                    card_amt_str = t.get('totalSpent') or t.get('total') or '0.00'
+                try:
+                    card_amt = float(str(card_amt_str).replace('$', '').strip())
+                except:
+                    card_amt = 0.0
+                    
+                fingerprint = f"{parsed_date}_{location}_{card_amt:.2f}"
+                
+                if fingerprint in seen_transactions:
+                    continue
+                seen_transactions.add(fingerprint)
                 
                 for tab in tabs:
                     if 'page' not in tab or not tab['page']:
@@ -328,6 +402,7 @@ def run_parsing():
                                                 unit = 'kg'
                                                 i += 1
                                                 
+                                        sz = SizeExtractor.parse_size(desc)
                                         all_items.append({
                                             'date': parsed_date,
                                             'location': location,
@@ -338,7 +413,11 @@ def run_parsing():
                                             'unit_price': unit_price,
                                             'price': price,
                                             'is_online': True,
-                                            'transaction_id': t.get('id')
+                                            'transaction_id': t.get('id'),
+                                            'size_value': sz['raw_size_value'],
+                                            'size_unit': sz['raw_size_unit'],
+                                            'std_size_value': sz['std_size_value'],
+                                            'std_size_unit': sz['std_size_unit']
                                         })
                                         i += 1
                                         
@@ -394,17 +473,44 @@ def run_parsing():
                                                         unit = 'each'
                                             i += 1
                                             
+                                    # Resolve category
+                                    category = None
+                                    cleaned = get_clean_item_key(cleaned_name)
+                                    if cleaned in online_category_map:
+                                        category = online_category_map[cleaned]
+                                    else:
+                                        for ok, cat in online_category_map.items():
+                                            if ok in cleaned or cleaned in ok:
+                                                category = cat
+                                                break
+                                    if not category:
+                                        desc_lower = cleaned_name.lower()
+                                        for pattern_str, cat in keyword_rules:
+                                            if re.search(pattern_str, desc_lower):
+                                                category = cat
+                                                break
+                                    if not category:
+                                        category = "Pantry"
+                                        
+                                    if price < 0 or 'offer' in cleaned_name.lower() or 'discount' in cleaned_name.lower() or 'savings' in cleaned_name.lower() or 'coupon' in cleaned_name.lower():
+                                        category = "Discounts"
+                                        
+                                    sz = SizeExtractor.parse_size(cleaned_name)
                                     all_items.append({
                                         'date': parsed_date,
                                         'location': location,
                                         'description': cleaned_name,
-                                        'category': None,
+                                        'category': category,
                                         'quantity': qty,
                                         'unit': unit,
                                         'unit_price': unit_price,
                                         'price': price,
                                         'is_online': False,
-                                        'transaction_id': t.get('id')
+                                        'transaction_id': t.get('id'),
+                                        'size_value': sz['raw_size_value'],
+                                        'size_unit': sz['raw_size_unit'],
+                                        'std_size_value': sz['std_size_value'],
+                                        'std_size_unit': sz['std_size_unit']
                                     })
                                     i += 1
                                     
@@ -415,11 +521,99 @@ def run_parsing():
         
     return len(all_items)
 
+def verify_and_save_receipts(transactions, filename):
+    if not isinstance(transactions, list):
+        raise ValueError("Invalid data format: Expected a JSON array/list.")
+    
+    if len(transactions) == 0:
+        raise ValueError("Invalid data: The JSON array is empty.")
+    
+    has_receipt_data = False
+    valid_transactions_count = 0
+    dates = []
+    
+    for idx, t in enumerate(transactions):
+        if not isinstance(t, dict):
+            raise ValueError(f"Transaction at index {idx} is not a dictionary.")
+        
+        # Check if it has any ereceipt or receipt structure
+        if 'ereceipt' in t and t['ereceipt']:
+            er = t['ereceipt']
+            if ('activityDetails' in er and er['activityDetails']) or ('receiptDetails' in er and er['receiptDetails']):
+                has_receipt_data = True
+                valid_transactions_count += 1
+                
+                # Try to extract dates for filename
+                tabs = []
+                if 'activityDetails' in er and er['activityDetails']:
+                    tabs = er['activityDetails'].get('tabs', [])
+                elif 'receiptDetails' in er and er['receiptDetails']:
+                    tabs = [{"page": er['receiptDetails']}]
+                
+                for tab in tabs:
+                    if not tab or 'page' not in tab or not tab['page']:
+                        continue
+                    page = tab['page']
+                    if 'cards' in page:
+                        for c in page['cards']:
+                            if c.get('__typename') == 'OnlineReceiptOrderCard':
+                                for item in c.get('orderItems', []):
+                                    if item.get('description') in ['Date', 'Order Date']:
+                                        dates.append(item.get('value'))
+                    if 'details' in page:
+                        for d in page['details']:
+                            if d.get('__typename') == 'ReceiptDetailsFooter':
+                                td = d.get('transactionDetails', '')
+                                m = date_in_store_re.search(td)
+                                if m:
+                                    dates.append(f"{m.group(1)} {m.group(2)} {m.group(3)}")
+                                    
+    if not has_receipt_data or valid_transactions_count == 0:
+        raise ValueError("Invalid data: No valid eReceipt or receipt transaction details found.")
+        
+    # Generate canonical filename if we found valid dates
+    parsed_dates = []
+    for d in dates:
+        # try standard format "06 Mar 2024"
+        try:
+            parsed_dates.append(datetime.datetime.strptime(d, '%d %b %Y'))
+            continue
+        except Exception:
+            pass
+        # try in-store regex capture format "DD MM YYYY"
+        try:
+            parsed_dates.append(datetime.datetime.strptime(d, '%d %m %Y'))
+            continue
+        except Exception:
+            pass
+            
+    if parsed_dates:
+        min_date = min(parsed_dates).strftime('%Y-%m-%d')
+        max_date = max(parsed_dates).strftime('%Y-%m-%d')
+        target_filename = f"woolies_ereceipts.{min_date} to {max_date}.json"
+    else:
+        # Fallback to sanitized original filename
+        clean_name = re.sub(r'[^a-zA-Z0-9_\-\.\ ]', '', filename)
+        if not clean_name.endswith('.json'):
+            clean_name += '.json'
+        target_filename = clean_name
+        
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    target_filepath = RAW_DIR / target_filename
+    
+    with open(target_filepath, 'w') as f:
+        json.dump(transactions, f)
+        
+    return target_filename, valid_transactions_count
+
 class ReceiptsHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+        self.send_header('Pragma', 'no-cache')
+        self.send_header('Expires', '0')
         super().end_headers()
         
     def do_OPTIONS(self):
@@ -528,29 +722,28 @@ class ReceiptsHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
                 
-        elif url_parsed.path == "/api/import_local_zip":
+        elif url_parsed.path == "/api/upload_json":
             try:
-                RAW_DIR.mkdir(parents=True, exist_ok=True)
-                zip_path = Path("/tmp/ww.zip")
-                if not zip_path.exists():
-                    raise Exception("/tmp/ww.zip not found on system.")
+                body = json.loads(post_data.decode('utf-8'))
+                filename = body.get('filename')
+                transactions = body.get('data')
                 
-                files_imported = []
-                with zipfile.ZipFile(zip_path, 'r') as z:
-                    for name in z.namelist():
-                        if name.endswith('.json'):
-                            base_name = os.path.basename(name)
-                            target_path = RAW_DIR / base_name
-                            with z.open(name) as source, open(target_path, 'wb') as target:
-                                target.write(source.read())
-                            files_imported.append(base_name)
-                            
+                if not filename or transactions is None:
+                    raise Exception("Missing filename or data")
+                
+                saved_filename, count = verify_and_save_receipts(transactions, filename)
+                
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
-                self.wfile.write(json.dumps({"status": "success", "files_imported": files_imported}).encode('utf-8'))
+                self.wfile.write(json.dumps({
+                    "status": "success",
+                    "filename": saved_filename,
+                    "count": count
+                }).encode('utf-8'))
             except Exception as e:
-                self.send_response(500)
+                traceback.print_exc()
+                self.send_response(400)
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
@@ -561,6 +754,7 @@ class ReceiptsHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 if __name__ == '__main__':
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     handler = ReceiptsHTTPRequestHandler
+    socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(("", PORT), handler) as httpd:
         print(f"Serving receipts app at http://localhost:{PORT}")
         try:
